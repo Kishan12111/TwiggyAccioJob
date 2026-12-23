@@ -5,13 +5,15 @@
 import React from "react";
 import { dishCategory } from "@/lib/dishes";
 
+const DISH_CDN = "https://cdn.jsdelivr.net/gh/Kishan12111/TwiggyAccioJob@1c7bbdb/frontend/public/dishes";
+
 export function DishThumb({ name, size = 44 }: { name: string; size?: number }) {
   const cat = dishCategory(name);
   return (
     <span className="dish-thumb" style={{ width: size, height: size }} title={name}>
-      {/* Real cropped food photo served locally from /public/dishes (Wikimedia Commons). */}
+      {/* Real cropped food photos committed in frontend/public/dishes/ & served from pinned jsDelivr CDN. */}
       <img
-        src={`/dishes/${cat}.jpg`}
+        src={`${DISH_CDN}/${cat}.jpg`}
         alt={name}
         width={size}
         height={size}
