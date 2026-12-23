@@ -145,3 +145,34 @@ def test_usual_summary_prefers_most_frequent_restaurant():
     assert usual is not None
     assert usual["restaurant_id"] == "R001"
     assert usual["order_count"] == 2
+
+
+def test_group_order_shared_link_and_safety():
+    host_tok, _ = service.create_eval_user("veg", ["peanut"], "Bengaluru", 1000)
+    host = service.get_user_by_token(host_tok)
+    menu = service.get_menu(host, "R001")
+    safe_dish_id = menu["dishes"][0]["dish_id"]
+    service.add_to_cart(host, safe_dish_id, 1, "add")
+    grp = service.create_group_order(host)
+    st = grp["share_token"]
+    assert grp["status"] == "OPEN" and len(grp["items"]) == 1
+
+    # Friend adds another safe dish via share link.
+    grp2 = service.add_group_order_item(st, "Aarav", safe_dish_id, 1)
+    assert len(grp2["items"]) == 2
+    assert any(i["member_name"] == "Aarav" for i in grp2["items"])
+
+    # Unsafe dish (nonveg or peanut) must be rejected for the host's profile.
+    with db.read_conn() as conn:
+        unsafe = conn.fetchone("SELECT id FROM dishes WHERE restaurant_id = 'R001' AND veg_type = 'nonveg' LIMIT 1")
+    if unsafe:
+        with pytest.raises(guardrails.DomainError) as exc:
+            service.add_group_order_item(st, "Bob", unsafe["id"], 1)
+        assert exc.value.code == "DIET_CONFLICT"
+
+    # Host merges group items into cart (still requires preview_order -> yes to place).
+    merged = service.merge_group_into_cart(host, st)
+    assert sum(i["quantity"] for i in merged["cart"]["items"]) == 2
+    assert service.get_group_order(st)["status"] == "MERGED"
+    with pytest.raises(guardrails.DomainError):
+        service.add_group_order_item(st, "Late", safe_dish_id, 1)

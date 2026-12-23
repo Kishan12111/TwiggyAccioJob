@@ -245,6 +245,51 @@ async def suggestions(user: dict[str, Any] = Depends(require_user)) -> dict[str,
     return await service.get_contextual_suggestions(user)
 
 
+# --------------------------------------------------------------------------- Bonus: Group Orders
+@fastapi_app.post("/api/group")
+async def create_group(request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    rid = None
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            rid = body.get("restaurant_id")
+    except Exception:
+        pass
+    return await asyncio.to_thread(service.create_group_order, user, rid)
+
+
+@fastapi_app.get("/api/group/{share_token}")
+def read_group(share_token: str) -> dict[str, Any]:
+    return service.get_group_order(share_token)
+
+
+@fastapi_app.post("/api/group/{share_token}/items")
+async def add_group_item(share_token: str, request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        raise DomainError("VALIDATION", "Invalid JSON body.")
+    if not isinstance(body, dict):
+        raise DomainError("VALIDATION", "JSON object required.")
+    return await asyncio.to_thread(
+        service.add_group_order_item,
+        share_token,
+        body.get("member_name", ""),
+        body.get("dish_id", ""),
+        body.get("quantity", 1),
+    )
+
+
+@fastapi_app.delete("/api/group/{share_token}/items/{item_id}")
+def delete_group_item(share_token: str, item_id: str) -> dict[str, Any]:
+    return service.remove_group_order_item(share_token, item_id)
+
+
+@fastapi_app.post("/api/group/{share_token}/merge")
+async def merge_group(share_token: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    return await asyncio.to_thread(service.merge_group_into_cart, user, share_token)
+
+
 @fastapi_app.post("/api/chat")
 async def chat(
     request: Request,

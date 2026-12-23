@@ -228,6 +228,23 @@ SCHEMA_SQL = [
         status TEXT NOT NULL,
         at TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS group_orders (
+        id TEXT PRIMARY KEY,
+        share_token TEXT UNIQUE NOT NULL,
+        host_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        restaurant_id TEXT NOT NULL REFERENCES restaurants(id),
+        status TEXT NOT NULL DEFAULT 'OPEN',
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS group_order_items (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+        member_name TEXT NOT NULL,
+        dish_id TEXT NOT NULL REFERENCES dishes(id),
+        quantity INTEGER NOT NULL,
+        added_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_grp_items ON group_order_items(group_id)",
 ]
 
 

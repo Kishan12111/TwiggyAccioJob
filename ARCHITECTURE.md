@@ -27,6 +27,7 @@ flowchart LR
 | `carts` & `cart_items` | `carts(user_id PK, restaurant_id, version)` + `cart_items(user_id, dish_id, quantity)`; single restaurant per cart |
 | `confirmations` | `id` (`cnf_` + 32 hex), `user_id`, `cart_version`, `snapshot_json`, `total_paise`, `requires_high_value_ack`, `over_budget`, `expires_at`, `consumed_at` |
 | `orders`, `order_items`, `order_events` | `id` (`ord_` + 32 hex), `user_id`, `restaurant_id`, integer money breakdown, `eta_minutes`, `status`, `placed_at`, `cancelled_at`, audit events |
+| `group_orders`, `group_order_items` | Shared-link group ordering (`grp_` + unguessable `share_token`, host `restaurant_id`, `OPEN`/`MERGED`, friend items validated against host diet/allergens) |
 
 ## Key Design Decisions & Trade-offs
 

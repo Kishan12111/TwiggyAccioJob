@@ -10,6 +10,7 @@ import {
   callMcpTool,
   Cart,
   formatINR,
+  GroupOrder,
   Order,
   streamSSE,
   Suggestions,
@@ -23,6 +24,7 @@ import {
   NewYearGarland,
   SnowOverlay,
 } from "@/components/FoodArt";
+import { GroupOrderView } from "@/components/GroupOrderView";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const DIETS = ["veg", "jain", "eggetarian", "nonveg"] as const;
@@ -152,11 +154,31 @@ export default function HomePage() {
   const [snowOn, setSnowOn] = useState(true);
   const [cartBusyId, setCartBusyId] = useState<string | null>(null);
   const [cartError, setCartError] = useState("");
+  const [groupShareParam, setGroupShareParam] = useState<string | null>(null);
+  const [groupOrder, setGroupOrder] = useState<GroupOrder | null>(null);
+  const [copiedGroup, setCopiedGroup] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const voicePrefixRef = useRef("");
   const seenOrderStatusesRef = useRef<Set<string>>(new Set());
+
+  // Detect shared ?group=<token> link immediately on mount (zero login required for friends).
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get("group");
+    if (param) setGroupShareParam(param);
+  }, []);
+
+  // Poll open group order inside the host modal so friend additions appear live.
+  useEffect(() => {
+    if (!groupOrder || groupOrder.status !== "OPEN") return;
+    const timer = window.setInterval(() => {
+      apiFetch<GroupOrder>(`/api/group/${groupOrder.share_token}`, null)
+        .then(setGroupOrder)
+        .catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [groupOrder?.share_token, groupOrder?.status]);
 
   // Stop speech and recognition on unmount.
   useEffect(() => {
@@ -391,6 +413,7 @@ export default function HomePage() {
     cancelSpeech();
     seenOrderStatusesRef.current.clear();
     setCartError("");
+    setGroupOrder(null);
     window.localStorage.removeItem("twiggy_token");
     setToken(null);
     setUser(null);
@@ -797,6 +820,43 @@ export default function HomePage() {
     }
   }
 
+  async function startGroupOrder() {
+    if (!token) return;
+    setCartError("");
+    setCartBusyId("__group__");
+    try {
+      const res = await apiFetch<GroupOrder>("/api/group", token, {
+        method: "POST",
+        body: JSON.stringify({ restaurant_id: cart?.restaurant_id || null }),
+      });
+      setGroupOrder(res);
+      setCopiedGroup(false);
+    } catch (err) {
+      setCartError(err instanceof Error ? err.message : "Could not create group order.");
+    } finally {
+      setCartBusyId(null);
+    }
+  }
+
+  async function mergeGroupOrder() {
+    if (!token || !groupOrder) return;
+    setCartBusyId("__merge__");
+    try {
+      const res = await apiFetch<{ cart: Cart }>(
+        `/api/group/${groupOrder.share_token}/merge`,
+        token,
+        { method: "POST" }
+      );
+      setCart(res.cart);
+      setGroupOrder(null);
+      setCartError("");
+    } catch (err) {
+      setCartError(err instanceof Error ? err.message : "Could not merge group order.");
+    } finally {
+      setCartBusyId(null);
+    }
+  }
+
   async function cancelActiveOrder(orderId: string) {
     if (!token) return;
     try {
@@ -812,6 +872,11 @@ export default function HomePage() {
     } catch (err) {
       alert(err instanceof Error ? err.message : "Could not cancel order.");
     }
+  }
+
+  // ── Shared Group Order View (?group=<share_token>) ──
+  if (groupShareParam) {
+    return <GroupOrderView shareToken={groupShareParam} />;
   }
 
   // ── Unauthenticated Editorial Split View ──
@@ -1410,11 +1475,25 @@ export default function HomePage() {
         <section className="receipt">
           <div className="receipt-head">
             <span className="receipt-title">Cart</span>
-            {cart && cart.items.length > 0 && (
-              <span key={cart.version} className="state-tag mono pop-badge">
-                v{cart.version}
-              </span>
-            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {cart && cart.items.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="mini-toggle"
+                    style={{ padding: "2px 7px", fontSize: "0.64rem" }}
+                    disabled={cartBusyId !== null}
+                    onClick={startGroupOrder}
+                    title="Create a shared link so friends can add dishes safely"
+                  >
+                    + group
+                  </button>
+                  <span key={cart.version} className="state-tag mono pop-badge">
+                    v{cart.version}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
           {cartError && <div className="alert-err" style={{ marginBottom: 8 }}>{cartError}</div>}
           {!cart || cart.items.length === 0 ? (
@@ -1581,6 +1660,77 @@ export default function HomePage() {
           )}
         </section>
       </aside>
+
+      {groupOrder && (
+        <div className="modal-backdrop" onClick={() => setGroupOrder(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="receipt-head" style={{ marginBottom: 10 }}>
+              <span className="receipt-title">Group Order — {groupOrder.restaurant_name}</span>
+              <span className="state-tag live">{groupOrder.status}</span>
+            </div>
+            <p className="empty-note" style={{ paddingTop: 0, marginBottom: 8 }}>
+              Share this link with friends. Their picks are automatically checked against your{" "}
+              <strong>{groupOrder.host_diet}</strong> diet
+              {groupOrder.host_allergens.length ? ` & ${groupOrder.host_allergens.join(", ")} blocks` : ""}.
+            </p>
+            <div className="group-share-row">
+              <input
+                readOnly
+                value={`${window.location.origin}/?group=${groupOrder.share_token}`}
+                onClick={(e) => (e.target as HTMLInputElement).select()}
+              />
+              <button
+                type="button"
+                className="btn btn-line"
+                style={{ padding: "6px 10px", fontSize: "0.75rem", whiteSpace: "nowrap" }}
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `${window.location.origin}/?group=${groupOrder.share_token}`
+                  );
+                  setCopiedGroup(true);
+                  setTimeout(() => setCopiedGroup(false), 1800);
+                }}
+              >
+                {copiedGroup ? "Copied!" : "Copy link"}
+              </button>
+            </div>
+            <div className="group-modal-list">
+              {groupOrder.items.map((it) => (
+                <div key={it.item_id} className="r-line">
+                  <DishThumb name={it.name} size={32} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="r-item-top">
+                      <span className="r-item-name">{it.quantity}× {it.name}</span>
+                      <span className="mono">{formatINR(it.line_total_paise)}</span>
+                    </div>
+                    <div className="mono" style={{ fontSize: "0.64rem", color: "var(--accent)" }}>
+                      {it.member_name}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={cartBusyId !== null || groupOrder.items.length === 0}
+                onClick={mergeGroupOrder}
+              >
+                Pull {groupOrder.items.length} item(s) into my cart ({formatINR(groupOrder.subtotal_paise)})
+              </button>
+              <button
+                type="button"
+                className="btn btn-line"
+                onClick={() => setGroupOrder(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showProfileModal && (
         <div className="modal-backdrop" onClick={() => setShowProfileModal(false)}>

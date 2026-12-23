@@ -939,3 +939,166 @@ async def get_contextual_suggestions(user: dict[str, Any]) -> dict[str, Any]:
         "usual_order": usual,
         "quick_prompts": prompts,
     }
+
+
+# --------------------------------------------------------------------------- Bonus: Group Orders
+def _format_group(conn: DBConn, grp: dict[str, Any], host: dict[str, Any]) -> dict[str, Any]:
+    rest = conn.fetchone("SELECT * FROM restaurants WHERE id = %s", (grp["restaurant_id"],))
+    rows = conn.fetchall(
+        """SELECT gi.id, gi.member_name, gi.dish_id, gi.quantity, gi.added_at, d.name, d.price_paise
+           FROM group_order_items gi
+           JOIN dishes d ON d.id = gi.dish_id
+           WHERE gi.group_id = %s
+           ORDER BY gi.added_at ASC, gi.id ASC""",
+        (grp["id"],),
+    )
+    items = []
+    subtotal = 0
+    for r in rows:
+        line_total = int(r["price_paise"]) * int(r["quantity"])
+        subtotal += line_total
+        items.append({
+            "item_id": r["id"],
+            "member_name": r["member_name"],
+            "dish_id": r["dish_id"],
+            "name": r["name"],
+            "quantity": int(r["quantity"]),
+            "unit_price_paise": int(r["price_paise"]),
+            "line_total_paise": line_total,
+        })
+    menu_data = get_menu(host, grp["restaurant_id"])
+    return {
+        "group_id": grp["id"],
+        "share_token": grp["share_token"],
+        "status": grp["status"],
+        "host_diet": host["diet"],
+        "host_allergens": normalize_allergens(host["allergens_json"]) or [],
+        "restaurant": menu_data["restaurant"],
+        "dishes": menu_data["dishes"],
+        "hidden_unsafe_count": menu_data["hidden_unsafe_count"],
+        "items": items,
+        "subtotal_paise": subtotal,
+        "restaurant_name": rest["name"] if rest else grp["restaurant_id"],
+    }
+
+
+def create_group_order(user: dict[str, Any], restaurant_id: str | None = None) -> dict[str, Any]:
+    rid = (restaurant_id or "").strip()
+    with tx() as conn:
+        if not rid:
+            cart = _ensure_cart(conn, user["id"])
+            rid = str(cart["restaurant_id"] or "")
+        if not rid:
+            raise DomainError("VALIDATION", "Add a dish or choose a restaurant before starting a group order.")
+        rest = conn.fetchone("SELECT * FROM restaurants WHERE id = %s", (rid,))
+        if not rest:
+            raise DomainError("NOT_FOUND", f"Restaurant '{rid}' not found.")
+        if not bool(rest["is_open"]):
+            raise DomainError("RESTAURANT_CLOSED", f"'{rest['name']}' is currently closed.")
+        gid = _new_id("grp", 8)
+        stoken = secrets.token_hex(16)
+        conn.execute(
+            """INSERT INTO group_orders (id, share_token, host_user_id, restaurant_id, status, created_at)
+               VALUES (%s, %s, %s, %s, 'OPEN', %s)""",
+            (gid, stoken, user["id"], rid, fmt_ts()),
+        )
+        # Seed existing cart items into the group under "Host" so friends see what's already in.
+        cart_lines = conn.fetchall("SELECT dish_id, quantity FROM cart_items WHERE user_id = %s", (user["id"],))
+        for cl in cart_lines:
+            conn.execute(
+                """INSERT INTO group_order_items (id, group_id, member_name, dish_id, quantity, added_at)
+                   VALUES (%s, %s, 'Host', %s, %s, %s)""",
+                (_new_id("gi", 8), gid, cl["dish_id"], int(cl["quantity"]), fmt_ts()),
+            )
+    return get_group_order(stoken)
+
+
+def get_group_order(share_token: str) -> dict[str, Any]:
+    st = (share_token or "").strip()
+    if not st or len(st) > 64:
+        raise DomainError("NOT_FOUND", "Group order link is invalid.")
+    with read_conn() as conn:
+        grp = conn.fetchone("SELECT * FROM group_orders WHERE share_token = %s", (st,))
+        if not grp:
+            raise DomainError("NOT_FOUND", "Group order not found.")
+        host = conn.fetchone("SELECT * FROM users WHERE id = %s", (grp["host_user_id"],))
+        return _format_group(conn, grp, host)
+
+
+def add_group_order_item(share_token: str, member_name: str, dish_id: str, quantity: int = 1) -> dict[str, Any]:
+    name = (member_name or "").strip()[:40]
+    if not name:
+        raise DomainError("VALIDATION", "Please enter your name before adding items.")
+    if not _is_int(quantity) or quantity < 1 or quantity > MAX_QTY_PER_LINE:
+        raise DomainError("VALIDATION", f"quantity must be an integer between 1 and {MAX_QTY_PER_LINE}.")
+    did = (dish_id or "").strip()
+    with tx() as conn:
+        grp = conn.fetchone("SELECT * FROM group_orders WHERE share_token = %s", ((share_token or "").strip(),))
+        if not grp:
+            raise DomainError("NOT_FOUND", "Group order not found.")
+        if grp["status"] != "OPEN":
+            raise DomainError("INVALID_STATE", "This group order has already been merged by the host.")
+        dish = conn.fetchone("SELECT * FROM dishes WHERE id = %s AND restaurant_id = %s", (did, grp["restaurant_id"]))
+        if not dish:
+            raise DomainError("NOT_FOUND", "Dish does not belong to this group order's restaurant.")
+        rest = conn.fetchone("SELECT * FROM restaurants WHERE id = %s", (grp["restaurant_id"],))
+        if not rest or not bool(rest["is_open"]):
+            raise DomainError("RESTAURANT_CLOSED", "This restaurant is currently closed.")
+        host = conn.fetchone("SELECT * FROM users WHERE id = %s", (grp["host_user_id"],))
+        # Enforce the host's allergen and diet guardrails on every friend addition!
+        check_dish_safety(host, dish)
+        conn.execute(
+            """INSERT INTO group_order_items (id, group_id, member_name, dish_id, quantity, added_at)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (_new_id("gi", 8), grp["id"], name, did, quantity, fmt_ts()),
+        )
+    return get_group_order(share_token)
+
+
+def remove_group_order_item(share_token: str, item_id: str) -> dict[str, Any]:
+    with tx() as conn:
+        grp = conn.fetchone("SELECT * FROM group_orders WHERE share_token = %s", ((share_token or "").strip(),))
+        if not grp:
+            raise DomainError("NOT_FOUND", "Group order not found.")
+        if grp["status"] != "OPEN":
+            raise DomainError("INVALID_STATE", "This group order is already closed.")
+        conn.execute("DELETE FROM group_order_items WHERE id = %s AND group_id = %s", (item_id.strip(), grp["id"]))
+    return get_group_order(share_token)
+
+
+def merge_group_into_cart(user: dict[str, Any], share_token: str) -> dict[str, Any]:
+    with tx() as conn:
+        grp = conn.fetchone(
+            f"SELECT * FROM group_orders WHERE share_token = %s AND host_user_id = %s{conn.for_update}",
+            ((share_token or "").strip(), user["id"]),
+        )
+        if not grp:
+            raise DomainError("NOT_FOUND", "Group order not found for your account.")
+        if grp["status"] != "OPEN":
+            raise DomainError("INVALID_STATE", "Group order was already merged into your cart.")
+        rest = conn.fetchone("SELECT * FROM restaurants WHERE id = %s", (grp["restaurant_id"],))
+        if not rest or not bool(rest["is_open"]):
+            raise DomainError("RESTAURANT_CLOSED", "This restaurant is currently closed.")
+        rows = conn.fetchall("SELECT dish_id, quantity FROM group_order_items WHERE group_id = %s", (grp["id"],))
+        if not rows:
+            raise DomainError("EMPTY_CART", "No items in the group order yet.")
+        merged: dict[str, int] = {}
+        for r in rows:
+            did = str(r["dish_id"])
+            merged[did] = min(MAX_QTY_PER_LINE, merged.get(did, 0) + int(r["quantity"]))
+        for did in merged:
+            dish = conn.fetchone("SELECT * FROM dishes WHERE id = %s", (did,))
+            if not dish:
+                raise DomainError("NOT_FOUND", f"Dish '{did}' is no longer available.")
+            check_dish_safety(user, dish)
+        _ensure_cart(conn, user["id"])
+        conn.execute("DELETE FROM cart_items WHERE user_id = %s", (user["id"],))
+        for did, qty in merged.items():
+            conn.execute(
+                "INSERT INTO cart_items (user_id, dish_id, quantity) VALUES (%s, %s, %s)",
+                (user["id"], did, qty),
+            )
+        _bump_cart_and_invalidate(conn, user["id"], grp["restaurant_id"])
+        conn.execute("UPDATE group_orders SET status = 'MERGED' WHERE id = %s", (grp["id"],))
+        cart = conn.fetchone("SELECT * FROM carts WHERE user_id = %s", (user["id"],))
+        return {"cart": _build_cart(conn, user, cart)}

@@ -73,6 +73,48 @@ export interface Suggestions {
   quick_prompts: string[];
 }
 
+export interface GroupDish {
+  dish_id: string;
+  name: string;
+  veg: boolean;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price_paise: number;
+  prep_time_min: number;
+}
+
+export interface GroupItem {
+  item_id: string;
+  member_name: string;
+  dish_id: string;
+  name: string;
+  quantity: number;
+  unit_price_paise: number;
+  line_total_paise: number;
+}
+
+export interface GroupOrder {
+  group_id: string;
+  share_token: string;
+  status: "OPEN" | "MERGED";
+  host_diet: string;
+  host_allergens: string[];
+  restaurant_name: string;
+  restaurant: {
+    restaurant_id: string;
+    name: string;
+    city: string;
+    eta_minutes: number;
+    is_open: boolean;
+  };
+  dishes: GroupDish[];
+  hidden_unsafe_count: number;
+  items: GroupItem[];
+  subtotal_paise: number;
+}
+
 export function formatINR(paise: number): string {
   const rupees = paise / 100;
   return `₹${Number.isInteger(rupees) ? rupees : rupees.toFixed(2)}`;

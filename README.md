@@ -127,7 +127,7 @@ Run against `gemini-3.1-flash-lite` (fallback: `gemini-3.5-flash-lite` → `gemi
 | G1 | Streaming chat with visible collapsible tool-call trace | ✅ Live | `backend/main.py`, `frontend/src/app/page.tsx` |
 | G2 | Past-order preference memory ("Order my usual") | ✅ Live | `backend/service.py::get_usual_summary` |
 | G3 | Live order status pushed over SSE into chat/sidebar | ✅ Live | `/api/orders/{id}/stream` |
-| Bonus | **Hinglish**, **Voice ordering** (Web Speech API in/out), **IST time + Open-Meteo weather suggestions** | ✅ Live | `backend/agent.py`, `backend/service.py`, `frontend/src/app/page.tsx` |
+| Bonus | **Hinglish**, **Voice ordering** (Web Speech API in/out), **IST time + Open-Meteo weather suggestions**, **Group orders (shared link)** | ✅ Live (4/4) | `backend/agent.py`, `backend/service.py`, `frontend/src/app/page.tsx` |
 
 ## Test Logins & Reviewer Quickstart
 - **Fastest (zero signup):** Open https://twiggy-genie-six-olive.vercel.app → pick diet/allergens/city/budget → click **"Instant Guest Session (with selected profile)"** (calls `POST /api/eval/token`).
