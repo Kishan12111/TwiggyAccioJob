@@ -60,12 +60,15 @@ export interface Suggestions {
   meal_slot: string;
   ist_time: string;
   weather_note: string | null;
+  weather_tag?: "winter" | "rainy" | "warm" | "normal";
   temp_c: number | null;
   recommended_cuisines: string[];
   usual_order: {
+    restaurant_id?: string;
     restaurant_name: string;
     items: string[];
     total_paise: number;
+    order_count?: number;
   } | null;
   quick_prompts: string[];
 }
@@ -93,6 +96,40 @@ export async function apiFetch<T>(
     throw new Error(msg);
   }
   return data as T;
+}
+
+// Direct Streamable HTTP JSON-RPC call to /mcp for instant cart controls (no LLM needed).
+export async function callMcpTool<T>(
+  token: string,
+  name: string,
+  args: Record<string, unknown> = {}
+): Promise<T> {
+  const res = await fetch(`${API_BASE}/mcp`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || payload?.error) {
+    throw new Error(payload?.error?.message || `MCP call failed (${res.status})`);
+  }
+  const result = payload?.result || {};
+  const sc = result.structuredContent;
+  if (result.isError) {
+    throw new Error(sc?.error?.message || "Action blocked by guardrail.");
+  }
+  if (sc) return sc as T;
+  const txt = (result.content || []).map((c: { text?: string }) => c.text || "").join("");
+  return JSON.parse(txt) as T;
 }
 
 export async function streamSSE(

@@ -132,7 +132,7 @@ Run against `gemini-3.1-flash-lite` (fallback: `gemini-3.5-flash-lite` → `gemi
 ## Test Logins & Reviewer Quickstart
 - **Fastest (zero signup):** Open https://twiggy-genie-six-olive.vercel.app → pick diet/allergens/city/budget → click **"Instant Guest Session (with selected profile)"** (calls `POST /api/eval/token`).
 - **Standard auth:** Switch to **Sign up** to create any email/password account (minimum 6 characters), then log back in anytime with **Log in**.
-- **MCP token:** Click **"Copy MCP token"** in the top bar, or call `POST /api/eval/token` directly.
+- **MCP token:** Click **"Copy bearer token"** in the left rail, or call `POST /api/eval/token` directly.
 
 ## AI Usage Log
 - **Tools used:** Antigravity (architecture discussion, code generation, test execution, live deployment) and Claude (initial `BUILD_SPEC.md` checklist & `tests/mcp_gauntlet.py` test harness design).

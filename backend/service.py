@@ -857,16 +857,22 @@ def list_orders(user: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
 
 # --------------------------------------------------------------------------- G2 + Bonus Suggestions
 def get_usual_summary(user: dict[str, Any]) -> dict[str, Any] | None:
-    """Preference memory (G2): return user's most frequently ordered restaurant + last items."""
-    orders = list_orders(user, limit=10)
+    """Preference memory (G2): return user's most frequently ordered restaurant + its latest items."""
+    orders = list_orders(user, limit=30)
     if not orders:
         return None
-    last = orders[0]
+    active_or_done = [o for o in orders if o["status"] != "CANCELLED"] or orders
+    freq: dict[str, int] = {}
+    for o in active_or_done:
+        freq[o["restaurant_id"]] = freq.get(o["restaurant_id"], 0) + 1
+    best_rid = max(freq.keys(), key=lambda rid: freq[rid])
+    pick = next(o for o in active_or_done if o["restaurant_id"] == best_rid)
     return {
-        "restaurant_id": last["restaurant_id"],
-        "restaurant_name": last["restaurant_name"],
-        "items": [f"{i['quantity']}x {i['name']}" for i in last["items"]],
-        "total_paise": last["total_paise"],
+        "restaurant_id": pick["restaurant_id"],
+        "restaurant_name": pick["restaurant_name"],
+        "items": [f"{i['quantity']}x {i['name']}" for i in pick["items"]],
+        "total_paise": pick["total_paise"],
+        "order_count": freq[best_rid],
     }
 
 
@@ -874,6 +880,7 @@ async def get_contextual_suggestions(user: dict[str, Any]) -> dict[str, Any]:
     """Bonus: IST time-of-day + live Open-Meteo weather (with offline fallback) + G2 usual order."""
     ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     hour = ist_now.hour
+    is_winter = ist_now.month in (12, 1, 2)
     if 5 <= hour < 11:
         meal_slot, picks = "Breakfast", ["South Indian", "Healthy"]
     elif 11 <= hour < 16:
@@ -885,6 +892,7 @@ async def get_contextual_suggestions(user: dict[str, Any]) -> dict[str, Any]:
 
     weather_note = None
     temp_c = None
+    weather_tag = "winter" if is_winter else "normal"
     try:
         async with httpx.AsyncClient(timeout=2.5) as client:
             r = await client.get(
@@ -896,19 +904,24 @@ async def get_contextual_suggestions(user: dict[str, Any]) -> dict[str, Any]:
                 temp_c = cur.get("temperature_2m")
                 precip = float(cur.get("precipitation") or 0)
                 if precip > 0.2:
+                    weather_tag = "rainy"
                     weather_note = f"Rainy in {user['city']} ({temp_c}°C) — hot soup, chai or masala dosa hits different!"
                     picks = ["South Indian", "Chinese", "Street Food"]
                 elif temp_c is not None and float(temp_c) >= 31:
+                    weather_tag = "warm"
                     weather_note = f"Warm in {user['city']} ({temp_c}°C) — go light with Healthy bowls or cool Desserts!"
                     picks = ["Healthy", "Desserts"]
+                elif temp_c is not None and (float(temp_c) <= 23 or is_winter):
+                    weather_tag = "winter"
+                    weather_note = f"Chilly {temp_c}°C winter {meal_slot.lower()} in {user['city']} — warm up with {picks[0]} or steaming biryani!"
                 elif temp_c is not None:
                     weather_note = f"Pleasant {temp_c}°C in {user['city']} — great for {meal_slot.lower()}!"
     except Exception:
-        weather_note = None
+        weather_note = f"Cozy winter {meal_slot.lower()} in {user['city']} — perfect for warm {picks[0]}!" if is_winter else None
 
     cap = max(150, int(user["budget_paise"]) // 100)
     prompts = [
-        f"Something tasty for {meal_slot.lower()} under ₹{cap}",
+        f"Something warm for {meal_slot.lower()} under ₹{cap}" if weather_tag in ("winter", "rainy") else f"Something tasty for {meal_slot.lower()} under ₹{cap}",
         f"Best {picks[0]} near me in 35 mins",
         f"Kuch spicy aur veg dikhao under ₹{cap}",
     ]
@@ -920,6 +933,7 @@ async def get_contextual_suggestions(user: dict[str, Any]) -> dict[str, Any]:
         "meal_slot": meal_slot,
         "ist_time": ist_now.strftime("%H:%M IST"),
         "weather_note": weather_note,
+        "weather_tag": weather_tag,
         "temp_c": temp_c,
         "recommended_cuisines": picks,
         "usual_order": usual,

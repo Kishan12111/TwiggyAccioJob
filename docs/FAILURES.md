@@ -52,3 +52,8 @@
   3. Expanding a `<details>` tool-trace `<pre>` added a horizontal scrollbar on `.chat-scroll`.
   4. Hardcoded `₹300` Hinglish quick-prompt chip didn't update when budget changed to `₹250`, and `Log out` kept the prior session's city/budget in the signup form.
 - **Fix:** Moved vague-request refusal to Rule #1 (forbidding `add_to_cart`/`preview_order` on underspecified requests), mandated exact decimal paise in replies, added `overflow-x: hidden` + `max-width: 100%` on trace `<pre>`, wired dynamic budget into the Hinglish suggestion chip, and reset auth form defaults on logout.
+
+## 10. Off-Topic Prompt Escape (`"how does List in python works"`) & Fenced Code Rendering
+- **Found by:** Manual user testing on live app (`media_1798040258422_771d7949.jpg`).
+- **Root cause:** `SYSTEM_PROMPT` lacked a food-only scope boundary, so the model answered a Python tutorial question with triple-backtick code fences — and `RichMessage` only parsed inline backticks, leaving stray `` ```python `` pills.
+- **Fix:** Added Rule #0 (strict Twiggy food-ordering scope: decline off-topic requests in 1 short sentence with zero code blocks and steer back to food), added fenced-code-block rendering in `RichMessage`, closed G3 literally by pushing live SSE order-status pills directly into the chat thread, upgraded G2 `get_usual_summary()` to rank by true order frequency (skipping cancelled orders when active/delivered exist), and added winter/New Year weather-aware recommendations (`weather_tag="winter"`).

@@ -9,12 +9,12 @@ flowchart LR
     U["User / Browser"] --> FE["Next.js Web App (Vercel)"]
     Ext["Claude Desktop / Cursor / MCP Inspector / Grader"] -->|Streamable HTTP + Bearer| GW["MCPAuthGateway (/mcp)"]
     FE -->|REST + SSE + Bearer| API["FastAPI REST & SSE"]
-    API --> AG["Genie Agent (Gemini Flash)"]
+    API --> AG["Genie Agent (Gemini + Groq Failover)"]
     AG -->|Real HTTP + Bearer| GW
     GW --> MCP["MCP Server (8 Tools, stateless)"]
     API --> SVC["service.py + guardrails.py"]
     MCP --> SVC
-    SVC --> DB[("Neon Postgres (prod) / SQLite WAL (local)")]
+    SVC --> DB[("Railway Postgres (prod) / SQLite WAL (local)")]
 ```
 
 ## Data Model (PostgreSQL in Prod / SQLite WAL Locally)

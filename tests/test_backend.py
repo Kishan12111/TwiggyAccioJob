@@ -130,3 +130,18 @@ def test_eval_token_validation_and_confirmation_flow():
         service.track_order(other, ord1["order_id"])
     assert exc2.value.code == "NOT_FOUND"
     assert u["city"] == "Bengaluru"
+
+
+def test_usual_summary_prefers_most_frequent_restaurant():
+    tok, _ = service.create_eval_user("nonveg", [], "Bengaluru", 2000)
+    user_row = service.get_user_by_token(tok)
+    r1_dish = service.get_menu(user_row, "R001")["dishes"][0]["dish_id"]
+    r2_dish = service.get_menu(user_row, "R002")["dishes"][0]["dish_id"]
+    for did in (r1_dish, r1_dish, r2_dish):
+        service.add_to_cart(user_row, did, 1, "add")
+        p = service.preview_order(user_row)
+        service.place_order(user_row, p["confirmation_id"])
+    usual = service.get_usual_summary(user_row)
+    assert usual is not None
+    assert usual["restaurant_id"] == "R001"
+    assert usual["order_count"] == 2

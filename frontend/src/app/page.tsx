@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   API_BASE,
   apiFetch,
+  callMcpTool,
   Cart,
   formatINR,
   Order,
@@ -15,6 +16,12 @@ import {
   ToolTrace,
   UserProfile,
 } from "@/lib/api";
+import {
+  DeliveryScooterTrack,
+  DishThumb,
+  EmptyCartMascot,
+  SnowOverlay,
+} from "@/components/FoodArt";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const DIETS = ["veg", "jain", "eggetarian", "nonveg"] as const;
@@ -37,9 +44,11 @@ const LIFECYCLE = [
 
 interface ChatMessage {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "status";
   content: string;
   traces?: ToolTrace[];
+  orderId?: string;
+  orderStatus?: string;
 }
 
 function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
@@ -60,26 +69,46 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
 }
 
 function RichMessage({ text }: { text: string }) {
+  // Split fenced ```code``` blocks cleanly so triple backticks never leak as stray pills.
+  const segments = text.split(/(```[\s\S]*?```)/g);
   return (
     <div className="rich">
-      {text.split("\n").map((rawLine, idx) => {
-        const line = rawLine.trim();
-        if (!line) return <div key={idx} style={{ height: 4 }} />;
-        if (line.startsWith("⚠️")) {
+      {segments.map((seg, sIdx) => {
+        if (seg.startsWith("```") && seg.endsWith("```") && seg.length >= 6) {
+          const body = seg.slice(3, -3).replace(/^[a-z0-9_-]*\n/i, "").trim();
           return (
-            <div key={idx} className="rich-warn">
-              {renderInline(line, `w${idx}`)}
-            </div>
+            <pre key={`code_${sIdx}`} className="rich-code">
+              {body}
+            </pre>
           );
         }
-        if (/^[-*]\s+/.test(line)) {
-          return (
-            <div key={idx} className="rich-bullet">
-              {renderInline(line.replace(/^[-*]\s+/, ""), `b${idx}`)}
-            </div>
-          );
-        }
-        return <div key={idx}>{renderInline(line, `p${idx}`)}</div>;
+        return (
+          <React.Fragment key={`seg_${sIdx}`}>
+            {seg.split("\n").map((rawLine, idx) => {
+              const line = rawLine.trim();
+              if (!line) return <div key={`${sIdx}_${idx}`} style={{ height: 4 }} />;
+              if (line.startsWith("⚠️")) {
+                return (
+                  <div key={`${sIdx}_${idx}`} className="rich-warn">
+                    {renderInline(line, `w${sIdx}_${idx}`)}
+                  </div>
+                );
+              }
+              if (/^[-*]\s+/.test(line)) {
+                return (
+                  <div key={`${sIdx}_${idx}`} className="rich-bullet">
+                    {renderInline(line.replace(/^[-*]\s+/, ""), `b${sIdx}_${idx}`)}
+                  </div>
+                );
+              }
+              return (
+                <div key={`${sIdx}_${idx}`}>
+                  {renderInline(line, `p${sIdx}_${idx}`)}
+                </div>
+              );
+            })}
+          </React.Fragment>
+        );
       })}
     </div>
   );
@@ -119,10 +148,14 @@ export default function HomePage() {
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
   const [copiedMcp, setCopiedMcp] = useState(false);
+  const [snowOn, setSnowOn] = useState(true);
+  const [cartBusyId, setCartBusyId] = useState<string | null>(null);
+  const [cartError, setCartError] = useState("");
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const recRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const voicePrefixRef = useRef("");
+  const seenOrderStatusesRef = useRef<Set<string>>(new Set());
 
   // Stop speech and recognition on unmount.
   useEffect(() => {
@@ -160,6 +193,11 @@ export default function HomePage() {
       try {
         const parsed = JSON.parse(stored) as ChatMessage[];
         if (Array.isArray(parsed) && parsed.length > 0) {
+          for (const pm of parsed) {
+            if (pm.role === "status" && pm.orderId && pm.orderStatus) {
+              seenOrderStatusesRef.current.add(`${pm.orderId}:${pm.orderStatus}`);
+            }
+          }
           setMessages(parsed);
           return;
         }
@@ -211,11 +249,38 @@ export default function HomePage() {
           setOrders((prev) =>
             prev.map((o) => (o.order_id === updated.order_id ? updated : o))
           );
+          // G3: push live order status updates directly into the center chat stream.
+          const key = `${updated.order_id}:${updated.status}`;
+          if (
+            updated.status !== "PLACED" &&
+            !seenOrderStatusesRef.current.has(key)
+          ) {
+            seenOrderStatusesRef.current.add(key);
+            const labelMap: Record<string, string> = {
+              ACCEPTED: "accepted by kitchen",
+              PREPARING: "being prepared hot",
+              OUT_FOR_DELIVERY: "out for delivery on the way",
+              DELIVERED: "delivered — enjoy your meal!",
+              CANCELLED: "cancelled",
+            };
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `st_${updated.order_id}_${updated.status}`,
+                role: "status",
+                orderId: updated.order_id,
+                orderStatus: updated.status,
+                content: `${updated.restaurant_name} (${updated.order_id.slice(0, 10)}) is ${
+                  labelMap[updated.status] || updated.status
+                }`,
+              },
+            ]);
+          }
         }
       }
     ).catch(() => {});
     return () => ctrl.abort();
-  }, [token, activeOrder?.order_id, activeOrder?.status === "DELIVERED"]);
+  }, [token, activeOrder?.order_id, activeOrder?.status === "DELIVERED" || activeOrder?.status === "CANCELLED"]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -323,6 +388,8 @@ export default function HomePage() {
   function logout() {
     stopVoiceInput(true);
     cancelSpeech();
+    seenOrderStatusesRef.current.clear();
+    setCartError("");
     window.localStorage.removeItem("twiggy_token");
     setToken(null);
     setUser(null);
@@ -464,7 +531,7 @@ export default function HomePage() {
     }
 
     const history = messages
-      .filter((m) => !m.id.startsWith("welcome"))
+      .filter((m) => (m.role === "user" || m.role === "assistant") && !m.id.startsWith("welcome"))
       .map((m) => ({ role: m.role, content: m.content }));
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
@@ -656,6 +723,73 @@ export default function HomePage() {
       recRef.current = null;
       setListening(false);
       setVoiceNote("Could not start microphone.");
+    }
+  }
+
+  async function updateCartQty(dishId: string, nextQty: number) {
+    if (!token || cartBusyId) return;
+    setCartError("");
+    setCartBusyId(dishId);
+    try {
+      const res = await callMcpTool<{ cart: Cart }>(token, "add_to_cart", {
+        dish_id: dishId,
+        quantity: Math.max(0, Math.min(20, nextQty)),
+        mode: "set",
+      });
+      setCart(res.cart);
+    } catch (err) {
+      setCartError(err instanceof Error ? err.message : "Could not update cart.");
+    } finally {
+      setCartBusyId(null);
+    }
+  }
+
+  async function quickPreviewFromPanel() {
+    if (!token || !user || !cart?.items.length || streaming) return;
+    setCartError("");
+    setCartBusyId("__preview__");
+    try {
+      const res = await callMcpTool<{
+        confirmation_id: string;
+        cart: Cart;
+        total_paise: number;
+        requires_high_value_ack: boolean;
+        over_budget: boolean;
+      }>(token, "preview_order", {});
+      setCart(res.cart);
+      const lines = [
+        `**Order Preview — ${res.cart.restaurant_name}** (ETA ~${res.cart.eta_minutes} min)`,
+        ...res.cart.items.map(
+          (it) => `- ${it.quantity}× ${it.name} — ${formatINR(it.line_total_paise)}`
+        ),
+        `Subtotal ${formatINR(res.cart.subtotal_paise)} + Delivery ${formatINR(
+          res.cart.delivery_fee_paise
+        )} + GST ${formatINR(res.cart.taxes_paise)} = **${formatINR(
+          res.cart.total_paise
+        )}**`,
+      ];
+      const warns: string[] = [];
+      if (res.requires_high_value_ack) {
+        warns.push("This order exceeds ₹2,000 (high-value safety check).");
+      }
+      if (res.over_budget) {
+        warns.push(`This exceeds your ₹${user.budget_rupees} budget.`);
+      }
+      if (warns.length) lines.push(`⚠️ ${warns.join(" ")}`);
+      lines.push('Reply **"yes"** (or **"haan"**) to confirm and place this order.');
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `prev_${Date.now()}`,
+          role: "assistant",
+          content: lines.join("\n"),
+          traces: [{ name: "preview_order", args: {}, result: res, is_error: false }],
+        },
+      ]);
+    } catch (err) {
+      setCartError(err instanceof Error ? err.message : "Could not preview order.");
+    } finally {
+      setCartBusyId(null);
     }
   }
 
@@ -861,6 +995,7 @@ export default function HomePage() {
 
   return (
     <main className="workbench">
+      <SnowOverlay enabled={snowOn} />
       {/* Left Rail: Brand, Profile, Persisted Order History, MCP Access */}
       <aside className="left-rail">
         <div className="rail-head">
@@ -959,13 +1094,18 @@ export default function HomePage() {
                   }`}
                   onClick={() => setActiveOrder(o)}
                 >
-                  <div className="order-list-top">
-                    <span>{o.restaurant_name}</span>
-                    <span className="mono">{formatINR(o.total_paise)}</span>
-                  </div>
-                  <div className="order-list-sub">
-                    <span>{o.status}</span>
-                    <span>{o.order_id.slice(0, 10)}</span>
+                  <div className="order-list-row">
+                    <DishThumb name={o.items[0]?.name || o.restaurant_name} size={30} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="order-list-top">
+                        <span className="truncate-txt">{o.restaurant_name}</span>
+                        <span className="mono">{formatINR(o.total_paise)}</span>
+                      </div>
+                      <div className="order-list-sub">
+                        <span>{o.status}</span>
+                        <span>{o.order_id.slice(0, 10)}</span>
+                      </div>
+                    </div>
                   </div>
                 </button>
               ))
@@ -1026,20 +1166,53 @@ export default function HomePage() {
               {suggestions ? `${suggestions.meal_slot} · ${suggestions.ist_time}` : "Genie live"}
             </strong>
             {suggestions?.weather_note && (
-              <span style={{ color: "var(--muted)" }}>
-                — {suggestions.weather_note}
+              <span className="weather-pill" title="Live Open-Meteo weather recommendation">
+                {suggestions.weather_tag === "winter"
+                  ? "❄ "
+                  : suggestions.weather_tag === "rainy"
+                  ? "☂ "
+                  : suggestions.weather_tag === "warm"
+                  ? "☀ "
+                  : ""}
+                {suggestions.weather_note}
               </span>
             )}
           </div>
-          <span className="mono" style={{ fontSize: "0.68rem", color: "var(--muted)" }}>
-            chat saved locally · orders saved in postgres
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              className={`mini-toggle ${snowOn ? "snow-on" : ""}`}
+              onClick={() => setSnowOn((s) => !s)}
+              title="Toggle subtle New Year winter snowfall"
+            >
+              {snowOn ? "❄ snow on" : "snow off"}
+            </button>
+            <span className="mono" style={{ fontSize: "0.66rem", color: "var(--muted)" }}>
+              2027 edition
+            </span>
+          </div>
         </header>
 
         <div className="chat-scroll">
           <div className="chat-inner">
             {messages.map((m) =>
-              m.role === "user" ? (
+              m.role === "status" ? (
+                <div
+                  key={m.id}
+                  className={`status-event ${
+                    m.orderStatus === "DELIVERED"
+                      ? "ok"
+                      : m.orderStatus === "CANCELLED"
+                      ? "bad"
+                      : ""
+                  }`}
+                >
+                  <span className="status-event-dot" />
+                  <span>
+                    <strong>Live tracking:</strong> {m.content}
+                  </span>
+                </div>
+              ) : m.role === "user" ? (
                 <div key={m.id} className="turn-user">
                   {m.content}
                 </div>
@@ -1103,17 +1276,46 @@ export default function HomePage() {
             )}
 
             {suggestions && messages.length <= 1 && (
-              <div className="starter-grid">
-                {suggestions.quick_prompts.map((p) => (
-                  <button
-                    key={p}
-                    className="starter-btn"
-                    onClick={() => sendMessage(p)}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className="seasonal-card">
+                  <div className="seasonal-head">
+                    <span>
+                      {suggestions.weather_tag === "winter"
+                        ? "❄ Winter & New Year picks"
+                        : suggestions.weather_tag === "rainy"
+                        ? "☂ Rainy-day comfort picks"
+                        : suggestions.weather_tag === "warm"
+                        ? "☀ Cool picks for warm weather"
+                        : "Recommended right now"}
+                    </span>
+                    <span className="mono">{user.city}</span>
+                  </div>
+                  <div className="starter-grid" style={{ marginTop: 8 }}>
+                    {suggestions.recommended_cuisines.map((c) => (
+                      <button
+                        key={c}
+                        className="starter-btn cuisine-chip"
+                        onClick={() =>
+                          sendMessage(`Best ${c} near me under ₹${user.budget_rupees}`)
+                        }
+                      >
+                        {c} ↗
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="starter-grid">
+                  {suggestions.quick_prompts.map((p) => (
+                    <button
+                      key={p}
+                      className="starter-btn"
+                      onClick={() => sendMessage(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
             <div ref={chatEndRef} />
           </div>
@@ -1212,11 +1414,14 @@ export default function HomePage() {
           <div className="receipt-head">
             <span className="receipt-title">Cart</span>
             {cart && cart.items.length > 0 && (
-              <span className="state-tag mono">v{cart.version}</span>
+              <span key={cart.version} className="state-tag mono pop-badge">
+                v{cart.version}
+              </span>
             )}
           </div>
+          {cartError && <div className="alert-err" style={{ marginBottom: 8 }}>{cartError}</div>}
           {!cart || cart.items.length === 0 ? (
-            <p className="empty-note">Empty — ask Genie to add dishes.</p>
+            <EmptyCartMascot />
           ) : (
             <>
               <div
@@ -1233,12 +1438,44 @@ export default function HomePage() {
                 </span>
               </div>
               {cart.items.map((it) => (
-                <div key={it.dish_id} className="r-line">
-                  <span>
-                    <span className="r-qty">{it.quantity}×</span>
-                    {it.name}
-                  </span>
-                  <span className="mono">{formatINR(it.line_total_paise)}</span>
+                <div key={`${it.dish_id}_${it.quantity}`} className="r-line r-line-anim">
+                  <DishThumb name={it.name} size={40} />
+                  <div className="r-item-body">
+                    <div className="r-item-top">
+                      <span className="r-item-name">{it.name}</span>
+                      <span className="mono">{formatINR(it.line_total_paise)}</span>
+                    </div>
+                    <div className="qty-bar">
+                      <button
+                        type="button"
+                        className="qty-btn"
+                        disabled={cartBusyId !== null}
+                        onClick={() => updateCartQty(it.dish_id, it.quantity - 1)}
+                        title="Decrease quantity"
+                      >
+                        −
+                      </button>
+                      <span className="mono qty-val">{it.quantity}</span>
+                      <button
+                        type="button"
+                        className="qty-btn"
+                        disabled={cartBusyId !== null || it.quantity >= 20}
+                        onClick={() => updateCartQty(it.dish_id, it.quantity + 1)}
+                        title="Increase quantity"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className="qty-btn del"
+                        disabled={cartBusyId !== null}
+                        onClick={() => updateCartQty(it.dish_id, 0)}
+                        title="Remove dish"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ))}
               <div style={{ marginTop: 8 }}>
@@ -1257,13 +1494,24 @@ export default function HomePage() {
               </div>
               <div className="r-total">
                 <span>Total</span>
-                <span className="mono">{formatINR(cart.total_paise)}</span>
+                <span key={cart.total_paise} className="mono pop-badge">
+                  {formatINR(cart.total_paise)}
+                </span>
               </div>
               {overBudget && (
                 <div className="warn-callout">
                   Exceeds ₹{user.budget_rupees} soft budget. Explicit yes required to order.
                 </div>
               )}
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ width: "100%", marginTop: 10, padding: "8px 10px", fontSize: "0.8rem" }}
+                disabled={cartBusyId !== null || streaming}
+                onClick={quickPreviewFromPanel}
+              >
+                {cartBusyId === "__preview__" ? "Validating…" : "Preview & get confirmation"}
+              </button>
             </>
           )}
         </section>
@@ -1279,10 +1527,11 @@ export default function HomePage() {
           </div>
           {!activeOrder ? (
             <p className="empty-note">
-              Placed orders stream live updates over SSE here.
+              Placed orders ride live over SSE here and in chat.
             </p>
           ) : (
             <>
+              <DeliveryScooterTrack status={activeOrder.status} />
               <div style={{ fontWeight: 700, fontSize: "0.88rem" }}>
                 {activeOrder.restaurant_name}
               </div>
