@@ -1,7 +1,7 @@
 "use client";
-// What: Single-page Genie web app (Auth/Profile, Streaming Chat + Tool Trace, Voice, Live Cart, Live Order Tracking).
-// Why: Lean, readable React code demonstrating every mandatory, good-to-have (G1-G3), and bonus feature.
-// Invariants: Never caches prices as truth — always renders server cart/order payloads and integer _paise values.
+// What: Sleek light-mode Genie web app (Auth/Profile, Rich Markdown Chat + Tool Trace, Voice, Live Cart, Live Tracking).
+// Why: Lean, readable React code with zero XSS (pure JSX formatter) and server-authoritative cart/order state.
+// Invariants: Never caches prices as truth — always renders server payloads and integer _paise values.
 
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -41,6 +41,51 @@ interface ChatMessage {
   traces?: ToolTrace[];
 }
 
+/** Pure React inline formatter for **bold** and `code` (zero dangerouslySetInnerHTML). */
+function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
+  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={`${keyPrefix}_${i}`}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code key={`${keyPrefix}_${i}`} className="inline-code">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={`${keyPrefix}_${i}`}>{part}</React.Fragment>;
+  });
+}
+
+function RichMessage({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <div className="rich-text">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} style={{ height: 4 }} />;
+        if (line.startsWith("⚠️")) {
+          return (
+            <div key={idx} className="rich-warn">
+              {renderInline(line, `w${idx}`)}
+            </div>
+          );
+        }
+        if (/^[-*]\s+/.test(line)) {
+          return (
+            <div key={idx} className="rich-bullet">
+              {renderInline(line.replace(/^[-*]\s+/, ""), `b${idx}`)}
+            </div>
+          );
+        }
+        return <div key={idx}>{renderInline(line, `p${idx}`)}</div>;
+      })}
+    </div>
+  );
+}
+
 export default function HomePage() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -48,7 +93,6 @@ export default function HomePage() {
   const [authError, setAuthError] = useState("");
   const [busyAuth, setBusyAuth] = useState(false);
 
-  // Auth / Profile form state
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [diet, setDiet] = useState<UserProfile["diet"]>("veg");
@@ -58,7 +102,6 @@ export default function HomePage() {
   const [budget, setBudget] = useState(500);
   const [showProfileModal, setShowProfileModal] = useState(false);
 
-  // App state
   const [cart, setCart] = useState<Cart | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
@@ -72,7 +115,6 @@ export default function HomePage() {
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Restore saved token on reload
   useEffect(() => {
     const saved = window.localStorage.getItem("twiggy_token");
     if (!saved) return;
@@ -84,7 +126,6 @@ export default function HomePage() {
       .catch(() => window.localStorage.removeItem("twiggy_token"));
   }, []);
 
-  // Hydrate cart, orders, and contextual suggestions when logged in
   useEffect(() => {
     if (!token || !user) return;
     refreshSidebar(token);
@@ -96,15 +137,17 @@ export default function HomePage() {
         {
           id: "welcome",
           role: "assistant",
-          content: `Namaste! I'm Genie — your ${user.diet} food assistant in ${user.city}${
-            user.allergens.length ? ` (strictly avoiding ${user.allergens.join(", ")})` : ""
-          }. Tell me what you're craving in English or Hinglish!`,
+          content: `Namaste! I'm **Genie** — your **${user.diet}** food assistant in **${user.city}**${
+            user.allergens.length
+              ? ` (strictly blocking **${user.allergens.join(", ")}**)`
+              : ""
+          }. Ask in English or Hinglish, or tap a quick suggestion above.`,
         },
       ]);
     }
   }, [token, user?.user_id]);
 
-  // G3: Live SSE order tracking whenever activeOrder is in progress
+  // G3: Live SSE order tracking while activeOrder is in progress.
   useEffect(() => {
     if (
       !token ||
@@ -412,9 +455,14 @@ export default function HomePage() {
             <span className="brand-dot">T</span>
             <span>Twiggy Genie</span>
           </div>
-          <p className="muted" style={{ marginTop: 6 }}>
-            AI food ordering over MCP — allergen, diet & budget guardrails enforced in code.
+          <p className="auth-subtitle">
+            Order safely over MCP — allergen, diet &amp; budget rules enforced in code.
           </p>
+          <div className="auth-pills">
+            <span className="mini-pill">6 Indian Cities</span>
+            <span className="mini-pill">Remote /mcp</span>
+            <span className="mini-pill">Hinglish + Voice</span>
+          </div>
 
           <div className="tabs">
             <button
@@ -434,26 +482,28 @@ export default function HomePage() {
           {authError && <div className="error-box">{authError}</div>}
 
           <form onSubmit={handleAuthSubmit}>
-            <div className="field">
-              <label>Email</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-              />
-            </div>
-            <div className="field">
-              <label>Password</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Min 6 characters"
-              />
+            <div className="grid-2">
+              <div className="field">
+                <label>Email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                />
+              </div>
+              <div className="field">
+                <label>Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Min 6 chars"
+                />
+              </div>
             </div>
 
             {authMode === "signup" && (
@@ -485,7 +535,7 @@ export default function HomePage() {
                 </div>
                 <div className="grid-2">
                   <div className="field">
-                    <label>Default budget (₹)</label>
+                    <label>Soft budget (₹)</label>
                     <input
                       type="number"
                       min={1}
@@ -502,7 +552,7 @@ export default function HomePage() {
                   </div>
                 </div>
                 <div className="field">
-                  <label>Allergens to strictly block</label>
+                  <label>Allergens to hard-block</label>
                   <div className="chips">
                     {ALLERGENS.map((a) => (
                       <button
@@ -534,7 +584,7 @@ export default function HomePage() {
 
           <button
             className="btn btn-ghost"
-            style={{ width: "100%", marginTop: 10 }}
+            style={{ width: "100%", marginTop: 8 }}
             onClick={handleQuickDemo}
             disabled={busyAuth}
           >
@@ -546,9 +596,13 @@ export default function HomePage() {
   }
 
   const lastBot = [...messages].reverse().find((m) => m.role === "assistant");
-  const waitingForConfirm =
+  const lastPreviewed =
     Boolean(cart?.items.length) &&
-    Boolean(lastBot?.content.toLowerCase().includes("yes"));
+    Boolean(
+      lastBot?.traces?.some((t) => t.name === "preview_order" && !t.is_error) ||
+        lastBot?.content.toLowerCase().includes("reply")
+    );
+  const overBudget = Boolean(cart && cart.total_paise > user.budget_paise);
 
   return (
     <main className="app-shell">
@@ -560,9 +614,9 @@ export default function HomePage() {
         <div className="profile-badges">
           <span className="badge badge-brand">{user.diet.toUpperCase()}</span>
           <span className="badge">{user.city}</span>
-          <span className="badge">Budget ₹{user.budget_rupees}</span>
+          <span className="badge tabular">Budget ₹{user.budget_rupees}</span>
           {user.allergens.length > 0 && (
-            <span className="badge" style={{ background: "#fee2e2", color: "#b91c1c" }}>
+            <span className="badge badge-danger">
               No: {user.allergens.join(", ")}
             </span>
           )}
@@ -575,7 +629,7 @@ export default function HomePage() {
             }}
             title="Copy your MCP Bearer token for Claude Desktop / MCP Inspector"
           >
-            {copiedMcp ? "Token copied!" : "Copy MCP token"}
+            {copiedMcp ? "Copied!" : "Copy MCP token"}
           </button>
           <button
             className="chip"
@@ -597,14 +651,14 @@ export default function HomePage() {
       </header>
 
       <div className="workspace">
-        {/* Chat Panel (G1 + Voice + Hinglish + Weather Suggestions) */}
         <section className="panel chat-panel">
           {suggestions && (
             <div className="context-strip">
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-                <strong>
+              <div className="context-head">
+                <span className="context-slot">
+                  <span className="live-dot" />
                   {suggestions.meal_slot} · {suggestions.ist_time}
-                </strong>
+                </span>
                 {suggestions.weather_note && (
                   <span className="muted">{suggestions.weather_note}</span>
                 )}
@@ -621,48 +675,69 @@ export default function HomePage() {
 
           <div className="messages">
             {messages.map((m) => (
-              <div key={m.id} className={`msg msg-${m.role}`}>
-                {m.traces && m.traces.length > 0 && (
-                  <div className="trace-list">
-                    {m.traces.map((tr, i) => (
-                      <details
-                        key={`${m.id}_${i}`}
-                        className={`trace-pill ${tr.is_error ? "err" : ""}`}
-                      >
-                        <summary>
-                          {tr.is_error ? "✗" : "⚙"} {tr.name}
-                        </summary>
-                        <pre>
-                          {JSON.stringify(
-                            { args: tr.args, result: tr.result },
-                            null,
-                            2
-                          )}
-                        </pre>
-                      </details>
-                    ))}
-                  </div>
-                )}
-                {m.content || (streaming ? "Thinking..." : "")}
+              <div key={m.id} className={`msg-row ${m.role}`}>
+                {m.role === "assistant" && <div className="avatar">G</div>}
+                <div className={`msg msg-${m.role}`}>
+                  {m.traces && m.traces.length > 0 && (
+                    <div className="trace-list">
+                      {m.traces.map((tr, i) => (
+                        <details
+                          key={`${m.id}_${i}`}
+                          className={`trace-pill ${tr.is_error ? "err" : "ok"}`}
+                        >
+                          <summary>
+                            <span>{tr.is_error ? "✕" : "●"}</span>
+                            {tr.name}
+                          </summary>
+                          <pre>
+                            {JSON.stringify(
+                              { args: tr.args, result: tr.result },
+                              null,
+                              2
+                            )}
+                          </pre>
+                        </details>
+                      ))}
+                    </div>
+                  )}
+                  {m.content ? (
+                    <RichMessage text={m.content} />
+                  ) : streaming ? (
+                    <div className="typing-dots">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ))}
             <div ref={chatEndRef} />
           </div>
 
-          {waitingForConfirm && !streaming && (
-            <div style={{ padding: "0 12px 8px", display: "flex", gap: 8 }}>
-              <button
-                className="btn btn-primary"
-                onClick={() => sendMessage("yes")}
-              >
-                Yes, place order
-              </button>
-              <button
-                className="btn btn-ghost"
-                onClick={() => setInput("Make it two")}
-              >
-                Edit cart
-              </button>
+          {lastPreviewed && !streaming && (
+            <div className="confirm-bar">
+              <span>
+                {overBudget
+                  ? `Total exceeds your ₹${user.budget_rupees} soft budget — confirm only if you want to proceed.`
+                  : "Preview ready — confirm to place your order."}
+              </span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="btn btn-primary"
+                  style={{ padding: "6px 12px", fontSize: "0.78rem" }}
+                  onClick={() => sendMessage("yes")}
+                >
+                  Yes, place order
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  style={{ padding: "6px 10px", fontSize: "0.78rem" }}
+                  onClick={() => setInput("Make it two")}
+                >
+                  Edit
+                </button>
+              </div>
             </div>
           )}
 
@@ -675,11 +750,13 @@ export default function HomePage() {
           >
             <button
               type="button"
-              className={`btn btn-ghost mic-btn ${listening ? "listening" : ""}`}
+              className={`btn btn-ghost icon-btn mic-btn ${
+                listening ? "listening" : ""
+              }`}
               onClick={startVoiceInput}
               title="Voice input (Web Speech API)"
             >
-              {listening ? "●" : "Mic"}
+              {listening ? "● Rec" : "Mic"}
             </button>
             <button
               type="button"
@@ -687,65 +764,80 @@ export default function HomePage() {
               onClick={() => setVoiceOut((v) => !v)}
               title="Read replies aloud"
             >
-              {voiceOut ? "Voice On" : "Voice Off"}
+              {voiceOut ? "TTS On" : "TTS Off"}
             </button>
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder='Try: "spicy veg under ₹300 in 30 min" or "kuch halka jain lunch"'
+              placeholder="Ask Genie in English or Hinglish…"
               disabled={streaming}
             />
-            <button className="btn btn-primary" disabled={streaming || !input.trim()}>
-              {streaming ? "..." : "Send"}
+            <button
+              className="btn btn-primary"
+              disabled={streaming || !input.trim()}
+            >
+              {streaming ? "…" : "Send"}
             </button>
           </form>
         </section>
 
-        {/* Right Sidebar: Live Cart + Live Order Tracking */}
         <aside className="side-stack">
           <section className="panel">
             <div className="side-body">
               <div className="side-title">
                 <span>Live Cart</span>
                 {cart && cart.items.length > 0 && (
-                  <span className="badge badge-brand">v{cart.version}</span>
+                  <span className="badge badge-brand tabular">v{cart.version}</span>
                 )}
               </div>
               {!cart || cart.items.length === 0 ? (
-                <p className="muted">
-                  Your cart is empty. Ask Genie to find something delicious!
-                </p>
+                <div className="empty-state">
+                  Your cart is empty. Ask Genie for a meal suggestion!
+                </div>
               ) : (
                 <>
-                  <p style={{ fontWeight: 600, fontSize: "0.88rem", marginBottom: 6 }}>
-                    {cart.restaurant_name} · ETA ~{cart.eta_minutes} min
-                  </p>
+                  <div className="cart-rest">
+                    <strong>{cart.restaurant_name}</strong>
+                    <span className="badge tabular">~{cart.eta_minutes} min</span>
+                  </div>
                   {cart.items.map((it) => (
                     <div key={it.dish_id} className="cart-line">
                       <span>
-                        {it.quantity}× {it.name}
+                        <span className="cart-qty">{it.quantity}×</span>
+                        {it.name}
                       </span>
-                      <strong>{formatINR(it.line_total_paise)}</strong>
+                      <strong className="tabular">
+                        {formatINR(it.line_total_paise)}
+                      </strong>
                     </div>
                   ))}
                   <div className="cart-totals">
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <div className="cart-totals-row">
                       <span>Subtotal</span>
-                      <span>{formatINR(cart.subtotal_paise)}</span>
+                      <span className="tabular">
+                        {formatINR(cart.subtotal_paise)}
+                      </span>
                     </div>
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <div className="cart-totals-row">
                       <span>Delivery fee</span>
-                      <span>{formatINR(cart.delivery_fee_paise)}</span>
+                      <span className="tabular">
+                        {formatINR(cart.delivery_fee_paise)}
+                      </span>
                     </div>
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <div className="cart-totals-row">
                       <span>GST (5%)</span>
-                      <span>{formatINR(cart.taxes_paise)}</span>
+                      <span className="tabular">{formatINR(cart.taxes_paise)}</span>
                     </div>
                   </div>
                   <div className="cart-grand">
                     <span>Total</span>
-                    <span>{formatINR(cart.total_paise)}</span>
+                    <span className="tabular">{formatINR(cart.total_paise)}</span>
                   </div>
+                  {overBudget && (
+                    <div className="budget-note">
+                      Over your ₹{user.budget_rupees} budget — requires explicit confirmation.
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -756,34 +848,45 @@ export default function HomePage() {
               <div className="side-title">
                 <span>Live Order Tracking</span>
                 {activeOrder && (
-                  <span className="badge badge-brand">{activeOrder.status}</span>
+                  <span
+                    className={`badge ${
+                      activeOrder.status === "DELIVERED"
+                        ? "badge-ok"
+                        : activeOrder.status === "CANCELLED"
+                        ? "badge-danger"
+                        : "badge-brand"
+                    }`}
+                  >
+                    {activeOrder.status.replaceAll("_", " ")}
+                  </span>
                 )}
               </div>
               {!activeOrder ? (
-                <p className="muted">No orders yet. Confirmed orders stream live here.</p>
+                <div className="empty-state">
+                  Confirmed orders stream status updates live via SSE.
+                </div>
               ) : (
                 <>
-                  <p style={{ fontWeight: 600, fontSize: "0.86rem" }}>
+                  <p style={{ fontWeight: 700, fontSize: "0.88rem" }}>
                     {activeOrder.restaurant_name}
                   </p>
-                  <p className="muted" style={{ fontSize: "0.75rem" }}>
-                    {activeOrder.order_id} · {formatINR(activeOrder.total_paise)} · ETA ~
-                    {activeOrder.eta_minutes}m
-                  </p>
+                  <div className="order-meta">
+                    <code className="inline-code">{activeOrder.order_id}</code>
+                    <span className="tabular">
+                      {formatINR(activeOrder.total_paise)}
+                    </span>
+                    <span className="tabular">~{activeOrder.eta_minutes}m</span>
+                  </div>
                   {activeOrder.status === "CANCELLED" ? (
-                    <div className="error-box" style={{ marginTop: 10 }}>
-                      Order Cancelled
+                    <div className="error-box" style={{ marginTop: 12, marginBottom: 0 }}>
+                      Order cancelled permanently.
                     </div>
                   ) : (
                     <div className="stepper">
                       {LIFECYCLE.map((st, idx) => {
                         const curIdx = LIFECYCLE.indexOf(activeOrder.status);
                         const cls =
-                          idx < curIdx
-                            ? "done"
-                            : idx === curIdx
-                            ? "active"
-                            : "";
+                          idx < curIdx ? "done" : idx === curIdx ? "active" : "";
                         return (
                           <div key={st} className={`step-row ${cls}`}>
                             <span className="step-dot" />
@@ -797,29 +900,30 @@ export default function HomePage() {
                     activeOrder.status === "ACCEPTED") && (
                     <button
                       className="btn btn-danger"
-                      style={{ width: "100%", marginTop: 6 }}
+                      style={{ width: "100%", marginTop: 4 }}
                       onClick={() => cancelActiveOrder(activeOrder.order_id)}
                     >
-                      Cancel Order
+                      Cancel order
                     </button>
                   )}
                 </>
               )}
               {orders.length > 1 && (
-                <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
-                  <p className="muted" style={{ fontSize: "0.75rem", marginBottom: 4 }}>
-                    Recent Orders
+                <div className="recent-orders">
+                  <p className="muted" style={{ fontSize: "0.73rem", marginBottom: 6 }}>
+                    Recent orders
                   </p>
-                  {orders.slice(0, 4).map((o) => (
-                    <button
-                      key={o.order_id}
-                      className="chip"
-                      style={{ margin: "2px 4px 2px 0" }}
-                      onClick={() => setActiveOrder(o)}
-                    >
-                      {o.restaurant_name} ({o.status})
-                    </button>
-                  ))}
+                  <div className="chips">
+                    {orders.slice(0, 4).map((o) => (
+                      <button
+                        key={o.order_id}
+                        className="chip"
+                        onClick={() => setActiveOrder(o)}
+                      >
+                        {o.restaurant_name} · {o.status}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -830,7 +934,9 @@ export default function HomePage() {
       {showProfileModal && (
         <div className="modal-backdrop" onClick={() => setShowProfileModal(false)}>
           <div className="auth-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 12 }}>Edit Profile</h3>
+            <h3 style={{ marginBottom: 12, letterSpacing: "-0.02em" }}>
+              Edit Profile
+            </h3>
             <form onSubmit={handleSaveProfile}>
               <div className="grid-2">
                 <div className="field">
@@ -859,7 +965,7 @@ export default function HomePage() {
               </div>
               <div className="grid-2">
                 <div className="field">
-                  <label>Budget (₹)</label>
+                  <label>Soft budget (₹)</label>
                   <input
                     type="number"
                     min={1}
@@ -876,7 +982,7 @@ export default function HomePage() {
                 </div>
               </div>
               <div className="field">
-                <label>Allergens</label>
+                <label>Allergens to hard-block</label>
                 <div className="chips">
                   {ALLERGENS.map((a) => (
                     <button
@@ -892,7 +998,7 @@ export default function HomePage() {
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                 <button className="btn btn-primary" style={{ flex: 1 }}>
-                  Save
+                  Save changes
                 </button>
                 <button
                   type="button"
