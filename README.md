@@ -115,6 +115,33 @@ Run against `gemini-3.1-flash-lite` (fallback: `gemini-3.5-flash-lite` → `gemi
 
 **MCP Black-Box Gauntlet (`tests/mcp_gauntlet.py --ttl 5 --sim-timeout 25 --quick`):** **41/41 PASS · 0 critical failures** (including 3,250-call guardrail sweep with `false_accept=0, false_reject=0`, 12-way parallel race, `add_to_cart` vs `place_order` race, expiry, lifecycle → `DELIVERED`, 0 injection leaks, fuzzing, 40-user concurrency).
 
+## Feature Status
+| ID | Requirement | Status | Where |
+|---|---|---|---|
+| M1 | Auth & user profile (signup, login, diet, allergens, city, address, budget, per-user isolation) | ✅ Live | `backend/service.py`, `backend/main.py` |
+| M2 | Commerce API (filters, ETA = prep + travel, lifecycle simulator, closed-restaurant block) | ✅ Live | `backend/service.py`, `backend/guardrails.py` |
+| M3 | Remote MCP server at `/mcp` (8 exact tools, typed in/out schemas, Bearer auth, expiring confirmation ID) | ✅ Live | `backend/mcp_server.py` |
+| M4 | Genie agent on same `/mcp` tools (multi-turn edits, 1 clarifying question, preview → `"yes"` gate) | ✅ Live | `backend/agent.py` |
+| M5 | Hard guardrails in code (allergen fail-closed, diet laws, `> ₹2,000` gate, injection defense) | ✅ Live | `backend/guardrails.py`, `backend/seed.py` |
+| M6 | Reproducible eval script (`40` sample + `30` adversarial/Hinglish intents, honest metrics) | ✅ Done | `evals/run.py`, `docs/FAILURES.md` |
+| G1 | Streaming chat with visible collapsible tool-call trace | ✅ Live | `backend/main.py`, `frontend/src/app/page.tsx` |
+| G2 | Past-order preference memory ("Order my usual") | ✅ Live | `backend/service.py::get_usual_summary` |
+| G3 | Live order status pushed over SSE into chat/sidebar | ✅ Live | `/api/orders/{id}/stream` |
+| Bonus | **Hinglish**, **Voice ordering** (Web Speech API in/out), **IST time + Open-Meteo weather suggestions** | ✅ Live | `backend/agent.py`, `backend/service.py`, `frontend/src/app/page.tsx` |
+
+## Test Logins & Reviewer Quickstart
+- **Fastest (zero signup):** Open https://twiggy-genie-six-olive.vercel.app → pick diet/allergens/city/budget → click **"Instant Guest Session (with selected profile)"** (calls `POST /api/eval/token`).
+- **Standard auth:** Switch to **Sign up** to create any email/password account (minimum 6 characters), then log back in anytime with **Log in**.
+- **MCP token:** Click **"Copy MCP token"** in the top bar, or call `POST /api/eval/token` directly.
+
+## AI Usage Log
+- **Tools used:** Antigravity (architecture discussion, code generation, test execution, live deployment) and Claude (initial `BUILD_SPEC.md` checklist & `tests/mcp_gauntlet.py` test harness design).
+- **Where AI helped:** Scaffolding FastAPI/MCP boilerplate, dual Postgres/SQLite adapter, Next.js UI, adversarial eval fixtures, and cross-provider Gemini+Groq failover.
+- **How outputs were verified (never trusted blindly):**
+  - Ran `pytest tests/test_backend.py` (6/6) and caught a real Hinglish confirmation-gate regex bug (`"Haan kar do!"`).
+  - Ran `tests/mcp_gauntlet.py` (`L0`–`L6`) locally (41/41, 3,250-call sweep) and live against Railway Postgres (including 12-way parallel race and 40-user concurrency).
+  - Ran 60 live LLM evals (`evals/run.py`) and caught/fixed deprecated model IDs, silent eval false-passes, a `₹318.88 > ₹300` item-vs-total cap bug, `hidden_unsafe_count` refusal UX (`A03`/`A07`), and Gemini 3.x `thought_signature` replay errors across providers. Every real failure & fix is logged in [docs/FAILURES.md](./docs/FAILURES.md).
+
 ## Docs
 - [PROJECT_SPEC.md](./PROJECT_SPEC.md) — single source of truth & dataset audit
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — system diagram, ETA math, confirmation transaction, guardrails
