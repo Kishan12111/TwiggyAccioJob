@@ -1420,3 +1420,159 @@ select {
     display: none;
   }
 }
+
+/* ── Real Food Photos, Pinned Weather Strip & New Year 2027 Vibes ── */
+.dish-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.garland {
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  padding: 0 12px;
+  background: linear-gradient(90deg, #faf4e6 0%, #f1f6fb 50%, #faf4e6 100%);
+  border-bottom: 1px solid #e6decb;
+  position: relative;
+}
+
+.garland::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 1px;
+  background: #cfc6b2;
+}
+
+.bulb {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  z-index: 1;
+  margin-top: 2px;
+  animation: bulbTwinkle 2.6s ease-in-out infinite;
+}
+
+.bulb.b0 { background: #d9a441; box-shadow: 0 0 6px rgba(217, 164, 65, 0.7); }
+.bulb.b1 { background: #d9480f; box-shadow: 0 0 6px rgba(217, 72, 15, 0.6); }
+.bulb.b2 { background: #7db1de; box-shadow: 0 0 6px rgba(125, 177, 222, 0.7); }
+.bulb.b3 { background: #e8b85c; box-shadow: 0 0 6px rgba(232, 184, 92, 0.7); }
+
+.ny-badge {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #8a5e08;
+  background: #fdf4dc;
+  border: 1px solid #e6cf8f;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.weather-bar {
+  padding: 9px 24px;
+  background: linear-gradient(90deg, #f3f7fc 0%, #fbf8f1 100%);
+  border-bottom: 1px solid #d5e2ee;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.weather-bar-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.temp-chip {
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: #1e4b73;
+  background: #ffffff;
+  border: 1px solid #bfd3e6;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.weather-bar-msg {
+  font-size: 0.79rem;
+  color: var(--ink-2);
+}
+
+.weather-bar-picks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.weather-pick-btn {
+  border: 1px solid #b8cfe4;
+  background: #ffffff;
+  color: #1e4b73;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, transform 0.12s;
+}
+
+.weather-pick-btn:hover:not(:disabled) {
+  background: #1e4b73;
+  border-color: #1e4b73;
+  color: #fff;
+  transform: translateY(-1px);
+}
+
+.weather-pick-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sim-note {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  color: var(--muted);
+  margin: -2px 0 8px;
+}
+
+.confetti-burst {
+  position: relative;
+  height: 0;
+}
+
+.cf {
+  position: absolute;
+  top: -8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  animation: confettiPop 1.4s ease-out infinite;
+}
+
+.cf.c1 { left: 18%; background: #d9a441; }
+.cf.c2 { left: 36%; background: #d9480f; animation-delay: 0.18s; }
+.cf.c3 { left: 54%; background: #1b6b3a; animation-delay: 0.34s; }
+.cf.c4 { left: 70%; background: #7db1de; animation-delay: 0.12s; }
+.cf.c5 { left: 82%; background: #d9a441; animation-delay: 0.42s; }
+.cf.c6 { left: 90%; background: #d9480f; animation-delay: 0.26s; }
+
+@keyframes bulbTwinkle {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.18); }
+}
+
+@keyframes confettiPop {
+  0% { opacity: 1; transform: translateY(0) rotate(0deg); }
+  100% { opacity: 0; transform: translateY(-18px) rotate(180deg); }
+}

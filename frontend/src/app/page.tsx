@@ -20,6 +20,7 @@ import {
   DeliveryScooterTrack,
   DishThumb,
   EmptyCartMascot,
+  NewYearGarland,
   SnowOverlay,
 } from "@/components/FoodArt";
 
@@ -524,6 +525,7 @@ export default function HomePage() {
     if (listening) stopVoiceInput(true);
     setInput("");
     setVoiceNote("");
+    setCartError("");
     // Keep synthesis unlocked during the submit gesture when TTS is active.
     if (voiceOut && typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -600,9 +602,11 @@ export default function HomePage() {
             );
           } else if (type === "cart") {
             setCart((evt.cart as Cart) || null);
+            setCartError("");
           } else if (type === "order") {
             const ord = evt.order as Order;
             setActiveOrder(ord);
+            setCartError("");
             setOrders((prev) => [ord, ...prev.filter((o) => o.order_id !== ord.order_id)]);
           } else if (type === "text") {
             const delta = String(evt.delta || "");
@@ -1159,39 +1163,61 @@ export default function HomePage() {
 
       {/* Center: Clean Editorial Conversation Canvas */}
       <section className="chat-main">
+        <NewYearGarland />
         <header className="chat-header">
           <div className="context-meta">
             <span className="status-dot" />
             <strong style={{ fontWeight: 600 }}>
               {suggestions ? `${suggestions.meal_slot} · ${suggestions.ist_time}` : "Genie live"}
             </strong>
-            {suggestions?.weather_note && (
-              <span className="weather-pill" title="Live Open-Meteo weather recommendation">
-                {suggestions.weather_tag === "winter"
-                  ? "❄ "
-                  : suggestions.weather_tag === "rainy"
-                  ? "☂ "
-                  : suggestions.weather_tag === "warm"
-                  ? "☀ "
-                  : ""}
-                {suggestions.weather_note}
-              </span>
-            )}
+            <span className="ny-badge">★ Happy 2027</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button
-              type="button"
-              className={`mini-toggle ${snowOn ? "snow-on" : ""}`}
-              onClick={() => setSnowOn((s) => !s)}
-              title="Toggle subtle New Year winter snowfall"
-            >
-              {snowOn ? "❄ snow on" : "snow off"}
-            </button>
-            <span className="mono" style={{ fontSize: "0.66rem", color: "var(--muted)" }}>
-              2027 edition
-            </span>
-          </div>
+          <button
+            type="button"
+            className={`mini-toggle ${snowOn ? "snow-on" : ""}`}
+            onClick={() => setSnowOn((s) => !s)}
+            title="Toggle subtle New Year winter snowfall"
+          >
+            {snowOn ? "❄ snow on" : "snow off"}
+          </button>
         </header>
+
+        {suggestions && (
+          <div className="weather-bar">
+            <div className="weather-bar-text">
+              <span className="temp-chip">
+                {suggestions.weather_tag === "winter"
+                  ? "❄"
+                  : suggestions.weather_tag === "rainy"
+                  ? "☂"
+                  : suggestions.weather_tag === "warm"
+                  ? "☀"
+                  : "●"}{" "}
+                {suggestions.temp_c !== null ? `${suggestions.temp_c}°C` : suggestions.meal_slot} · {user.city}
+              </span>
+              <span className="weather-bar-msg">
+                {suggestions.weather_note || `Great time for ${suggestions.meal_slot.toLowerCase()} in ${user.city}!`}
+              </span>
+            </div>
+            <div className="weather-bar-picks">
+              <span className="mono" style={{ fontSize: "0.64rem", color: "#506d87", textTransform: "uppercase" }}>
+                Best right now:
+              </span>
+              {suggestions.recommended_cuisines.map((c) => (
+                <button
+                  key={c}
+                  className="weather-pick-btn"
+                  disabled={streaming}
+                  onClick={() =>
+                    sendMessage(`Best ${c} near me under ₹${user.budget_rupees}`)
+                  }
+                >
+                  {c} ↗
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="chat-scroll">
           <div className="chat-inner">
@@ -1276,46 +1302,17 @@ export default function HomePage() {
             )}
 
             {suggestions && messages.length <= 1 && (
-              <>
-                <div className="seasonal-card">
-                  <div className="seasonal-head">
-                    <span>
-                      {suggestions.weather_tag === "winter"
-                        ? "❄ Winter & New Year picks"
-                        : suggestions.weather_tag === "rainy"
-                        ? "☂ Rainy-day comfort picks"
-                        : suggestions.weather_tag === "warm"
-                        ? "☀ Cool picks for warm weather"
-                        : "Recommended right now"}
-                    </span>
-                    <span className="mono">{user.city}</span>
-                  </div>
-                  <div className="starter-grid" style={{ marginTop: 8 }}>
-                    {suggestions.recommended_cuisines.map((c) => (
-                      <button
-                        key={c}
-                        className="starter-btn cuisine-chip"
-                        onClick={() =>
-                          sendMessage(`Best ${c} near me under ₹${user.budget_rupees}`)
-                        }
-                      >
-                        {c} ↗
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="starter-grid">
-                  {suggestions.quick_prompts.map((p) => (
-                    <button
-                      key={p}
-                      className="starter-btn"
-                      onClick={() => sendMessage(p)}
-                    >
-                      {p}
-                    </button>
-                  ))}
-                </div>
-              </>
+              <div className="starter-grid">
+                {suggestions.quick_prompts.map((p) => (
+                  <button
+                    key={p}
+                    className="starter-btn"
+                    onClick={() => sendMessage(p)}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
             )}
             <div ref={chatEndRef} />
           </div>
@@ -1532,6 +1529,15 @@ export default function HomePage() {
           ) : (
             <>
               <DeliveryScooterTrack status={activeOrder.status} />
+              <div className="sim-note">
+                {activeOrder.status === "DELIVERED"
+                  ? "🎉 Delivered! Happy New Year dining!"
+                  : activeOrder.status === "OUT_FOR_DELIVERY"
+                  ? "Arriving shortly (~48s in live demo simulation)"
+                  : activeOrder.status === "CANCELLED"
+                  ? "Cancelled — terminal state."
+                  : "Live simulation (~2 min total PLACED → DELIVERED)"}
+              </div>
               <div style={{ fontWeight: 700, fontSize: "0.88rem" }}>
                 {activeOrder.restaurant_name}
               </div>

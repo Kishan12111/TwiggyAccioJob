@@ -151,3 +151,4 @@ Run against `gemini-3.1-flash-lite` (fallback: `gemini-3.5-flash-lite` → `gemi
 - Live Gemini evals run on free-tier per-minute quotas (15 RPM on default keys); use `--concurrency 1 --delay 1.5` or a backup model/provider during heavy bursts.
 - Browser voice ordering relies on the Web Speech API (best supported in Chrome/Edge).
 - Weather suggestions fall back gracefully to IST meal-slot suggestions if Open-Meteo is unreachable.
+- Category dish photos in `frontend/public/dishes/` are local cropped thumbnails sourced from Wikimedia Commons (no external hotlinks). Live demo uses `SIM_SPEED=2.5` (~2 min `PLACED → DELIVERED`, with a 36s cancel window).
