@@ -20,6 +20,14 @@ SIM_SPEED = max(0.1, float(os.getenv("SIM_SPEED", "1.0")))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+GROQ_FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b").strip()
+LLM_PROVIDER_ORDER = [
+    p.strip().lower()
+    for p in os.getenv("LLM_PROVIDER_ORDER", "gemini,groq").split(",")
+    if p.strip()
+]
 
 # Internal URL the Genie agent uses to dogfood our exact /mcp endpoint.
 PORT = int(os.getenv("PORT", "8000"))

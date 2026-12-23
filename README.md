@@ -6,7 +6,7 @@ Order food safely across 6 Indian cities (`Bengaluru`, `Mumbai`, `Delhi`, `Hyder
 - **Backend (`backend/`):** One clean Python FastAPI service hosting:
   - Commerce & Auth REST API
   - Remote **MCP server at `/mcp`** (Streamable HTTP, `stateless=True`, per-user Bearer auth, 8 typed tools)
-  - **Genie agent** (plain `google-genai` Gemini Flash loop dogfooding `/mcp`, zero LangGraph bloat)
+  - **Genie agent** (plain Python loop with instant multi-provider failover: **Gemini** `3.1-flash-lite → 3.5-flash-lite → 3-flash-preview` + **Groq** `openai/gpt-oss-120b → openai/gpt-oss-20b → qwen/qwen3.8-27b`, dogfooding `/mcp`, zero LangGraph bloat)
 - **Frontend (`frontend/`):** Minimal Next.js app with Auth/Profile, streaming chat + collapsible tool-call trace (G1), past-order memory (G2), live SSE order tracking (G3), **Hinglish**, **Voice input/output** (Web Speech API), and **IST time-of-day + Open-Meteo weather suggestions**.
 - **Tests & Evals:** `tests/test_backend.py` (pytest), `tests/mcp_gauntlet.py` (L0–L6 black-box gauntlet including exhaustive guardrail sweeps, 12-way race test, 40-user concurrency, fuzzing, and injection leak checks), and `evals/run.py` (40 dataset intents + 30 adversarial/Hinglish intents).
 

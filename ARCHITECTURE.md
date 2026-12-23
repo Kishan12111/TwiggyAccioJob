@@ -67,7 +67,11 @@ No cron jobs or fragile background threads: status is computed purely from `now 
 - Cancellation allowed only during `PLACED` or `ACCEPTED`; `CANCELLED` is terminal.
 - Live updates stream via SSE (`GET /api/orders/{id}/stream`).
 
-### 6. Scaling Beyond Hackathon Scope
+### 6. Multi-Provider LLM Failover (Gemini + Groq)
+- **Independent of `/mcp`:** Direct MCP tool calls are 100% deterministic Python — LLM outages never affect automated MCP checks.
+- **Zero-downtime Genie failover:** `backend/agent.py` uses a neutral message format and walks `LLM_PROVIDER_ORDER` (`gemini-3.1-flash-lite → gemini-3.5-flash-lite → gemini-3-flash-preview → groq:openai/gpt-oss-120b → groq:openai/gpt-oss-20b → groq:qwen/qwen3.8-27b`). Native `gemini_parts` are preserved to retain `thought_signature` for Gemini 3.x; foreign tool turns are serialized as plain text when rolling back into Gemini.
+
+### 7. Scaling Beyond Hackathon Scope
 - Run multiple stateless FastAPI/MCP workers behind a load balancer (no in-memory sessions thanks to `stateless=True` and DB-backed tokens/carts).
 - Add Redis caching for read-heavy restaurant menus + PostGIS spatial indexes for city search.
 - Add idempotency keys on `add_to_cart` retries and structured OpenTelemetry tracing per tool call.

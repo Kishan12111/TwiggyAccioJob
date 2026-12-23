@@ -1,14 +1,16 @@
-"""What: Genie streaming AI agent using Gemini Flash over our real /mcp Streamable HTTP endpoint.
-Why: Dogfoods the exact MCP contract with zero LangGraph bloat and enforces the confirmation gate in code.
+"""What: Genie streaming AI agent with multi-provider instant failover (Gemini + Groq) over /mcp.
+Why: Dogfoods the exact MCP contract (no LangGraph) and survives 429/503 spikes via live rollback.
 Invariants: place_order is hidden unless a valid preview exists AND the latest message is a bare affirmative."""
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
+import httpx
 from google import genai
 from google.genai import types
 from mcp import ClientSession
@@ -18,21 +20,25 @@ from backend.config import (
     GEMINI_API_KEY,
     GEMINI_FALLBACK_MODEL,
     GEMINI_MODEL,
+    GROQ_API_KEY,
+    GROQ_FALLBACK_MODEL,
+    GROQ_MODEL,
     HIGH_VALUE_PAISE,
+    LLM_PROVIDER_ORDER,
     MCP_INTERNAL_URL,
 )
 from backend.db import fmt_ts, read_conn
 from backend.guardrails import is_bare_affirmative, normalize_allergens
 from backend.service import get_usual_summary
 
-# Approximate Gemini pricing ($ / 1M tokens) for honest eval cost reporting.
+# Approximate pricing ($ / 1M tokens) for honest eval cost reporting.
 MODEL_PRICES_PER_M: dict[str, tuple[float, float]] = {
     "gemini-3.1-flash-lite": (0.10, 0.40),
     "gemini-3.5-flash-lite": (0.10, 0.40),
     "gemini-3-flash-preview": (0.30, 2.50),
-    "gemini-3.5-flash": (0.30, 2.50),
-    "gemini-2.5-flash": (0.30, 2.50),
-    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "openai/gpt-oss-120b": (0.15, 0.60),
+    "openai/gpt-oss-20b": (0.075, 0.30),
+    "qwen/qwen3.8-27b": (0.20, 0.60),
 }
 
 SYSTEM_PROMPT = """You are Genie, Twiggy's friendly food ordering assistant across 6 Indian cities.
@@ -69,7 +75,7 @@ BEHAVIOR & ASK-VERSUS-ACT POLICY:
 
 
 def _estimate_cost_usd(model: str, in_tok: int, out_tok: int) -> float:
-    in_p, out_p = MODEL_PRICES_PER_M.get(model, (0.30, 2.50))
+    in_p, out_p = MODEL_PRICES_PER_M.get(model, (0.15, 0.60))
     return round((in_tok * in_p + out_tok * out_p) / 1_000_000, 6)
 
 
@@ -89,41 +95,215 @@ def _get_pending_confirmation(user_id: str) -> dict[str, Any] | None:
         )
 
 
-def _schema_to_genai(schema: dict[str, Any]) -> dict[str, Any]:
-    """Strip JSON Schema keywords Gemini function_declarations rejects (additionalProperties, etc.)."""
-    allowed = {"type", "description", "properties", "required", "items", "enum", "minimum", "maximum", "nullable"}
+def _schema_to_clean(schema: dict[str, Any]) -> dict[str, Any]:
+    """Keep only standard JSON Schema keywords accepted by both Gemini and Groq."""
+    allowed = {"type", "description", "properties", "required", "items", "enum", "minimum", "maximum"}
     out: dict[str, Any] = {}
     for k, v in schema.items():
         if k not in allowed:
             continue
         if k == "properties" and isinstance(v, dict):
-            out[k] = {pk: _schema_to_genai(pv) for pk, pv in v.items() if isinstance(pv, dict)}
+            out[k] = {pk: _schema_to_clean(pv) for pk, pv in v.items() if isinstance(pv, dict)}
         elif k == "items" and isinstance(v, dict):
-            out[k] = _schema_to_genai(v)
+            out[k] = _schema_to_clean(v)
         elif k == "type" and isinstance(v, list):
             non_null = [t for t in v if t != "null"]
             out["type"] = non_null[0] if non_null else "string"
-            if "null" in v:
-                out["nullable"] = True
         else:
             out[k] = v
     return out
 
 
-def _build_declarations(mcp_tools: list[Any], allow_place_order: bool) -> list[types.FunctionDeclaration]:
-    decls: list[types.FunctionDeclaration] = []
+def _build_tool_specs(mcp_tools: list[Any], allow_place_order: bool) -> list[dict[str, Any]]:
+    specs: list[dict[str, Any]] = []
     for t in mcp_tools:
         if t.name == "place_order" and not allow_place_order:
             continue
-        params = _schema_to_genai(t.inputSchema or {"type": "object", "properties": {}})
-        decls.append(
-            types.FunctionDeclaration(
-                name=t.name,
-                description=t.description or "",
-                parameters=params if params.get("properties") else None,
-            )
+        params = _schema_to_clean(t.inputSchema or {"type": "object", "properties": {}})
+        specs.append({
+            "name": t.name,
+            "description": t.description or "",
+            "parameters": params if params.get("properties") else {"type": "object", "properties": {}},
+        })
+    return specs
+
+
+def _provider_chain() -> list[tuple[str, str]]:
+    """Build ordered failover list across Gemini models and Groq models."""
+    chain: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for provider in LLM_PROVIDER_ORDER:
+        if provider == "gemini" and GEMINI_API_KEY:
+            for m in (GEMINI_MODEL, GEMINI_FALLBACK_MODEL, "gemini-3-flash-preview"):
+                if m and ("gemini", m) not in seen:
+                    seen.add(("gemini", m))
+                    chain.append(("gemini", m))
+        elif provider == "groq" and GROQ_API_KEY:
+            for m in (GROQ_MODEL, GROQ_FALLBACK_MODEL, "qwen/qwen3.8-27b"):
+                if m and ("groq", m) not in seen:
+                    seen.add(("groq", m))
+                    chain.append(("groq", m))
+    return chain
+
+
+def _call_gemini_step(
+    model: str,
+    sys_prompt: str,
+    messages: list[dict[str, Any]],
+    tool_specs: list[dict[str, Any]],
+) -> tuple[str, list[tuple[str, str, dict[str, Any]]], int, int, Any]:
+    client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=18000))
+    decls = [
+        types.FunctionDeclaration(
+            name=t["name"],
+            description=t["description"],
+            parameters=t["parameters"] if t["parameters"].get("properties") else None,
         )
-    return decls
+        for t in tool_specs
+    ]
+    contents: list[types.Content] = []
+    # Track which tool_call_ids came from native Gemini turns (with thought_signature).
+    native_tc_ids: set[str] = set()
+    for m in messages:
+        role = m["role"]
+        if role == "user":
+            contents.append(types.Content(role="user", parts=[types.Part.from_text(text=m["content"])]))
+        elif role == "assistant":
+            raw_parts = m.get("gemini_parts")
+            if raw_parts:
+                # Native Gemini turn preserves thought_signature required by Gemini 3.x.
+                for tc in m.get("tool_calls") or []:
+                    native_tc_ids.add(tc["id"])
+                contents.append(types.Content(role="model", parts=list(raw_parts)))
+            elif m.get("tool_calls"):
+                # Cross-provider (Groq) tool calls lack thought_signature; replay as plain context.
+                summary = "; ".join(f"{tc['name']}({json.dumps(tc['args'])})" for tc in m["tool_calls"])
+                txt = (m.get("content") + "\n" if m.get("content") else "") + f"[Prior tool call: {summary}]"
+                contents.append(types.Content(role="model", parts=[types.Part.from_text(text=txt)]))
+            elif m.get("content"):
+                contents.append(types.Content(role="model", parts=[types.Part.from_text(text=m["content"])]))
+        elif role == "tool":
+            if m.get("tool_call_id") in native_tc_ids:
+                part = types.Part.from_function_response(
+                    name=m["name"],
+                    response={"result": m["content"], "is_error": bool(m.get("is_error"))},
+                )
+                if contents and contents[-1].role == "user" and contents[-1].parts and contents[-1].parts[0].function_response:
+                    contents[-1].parts.append(part)
+                else:
+                    contents.append(types.Content(role="user", parts=[part]))
+            else:
+                note = f"[Prior tool result for {m['name']}]:\n{m['content']}"
+                contents.append(types.Content(role="user", parts=[types.Part.from_text(text=note)]))
+
+    config = types.GenerateContentConfig(
+        system_instruction=sys_prompt,
+        tools=[types.Tool(function_declarations=decls)] if decls else None,
+        temperature=0.0,
+    )
+    resp = client.models.generate_content(model=model, contents=contents, config=config)
+    usage = getattr(resp, "usage_metadata", None)
+    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
+    out_tok = int(getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
+
+    cand = (resp.candidates or [None])[0]
+    parts = list(cand.content.parts) if (cand and cand.content and cand.content.parts) else []
+    text = "".join(p.text for p in parts if getattr(p, "text", None)).strip()
+    tcs = [
+        (f"call_{uuid.uuid4().hex[:12]}", p.function_call.name, dict(p.function_call.args or {}))
+        for p in parts
+        if getattr(p, "function_call", None)
+    ]
+    return text, tcs, in_tok, out_tok, parts
+
+
+def _call_groq_step(
+    model: str,
+    sys_prompt: str,
+    messages: list[dict[str, Any]],
+    tool_specs: list[dict[str, Any]],
+) -> tuple[str, list[tuple[str, str, dict[str, Any]]], int, int]:
+    oai_msgs: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+    for m in messages:
+        role = m["role"]
+        if role == "user":
+            oai_msgs.append({"role": "user", "content": m["content"]})
+        elif role == "assistant":
+            entry: dict[str, Any] = {"role": "assistant", "content": m.get("content") or ""}
+            if m.get("tool_calls"):
+                entry["tool_calls"] = [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": json.dumps(tc["args"])},
+                    }
+                    for tc in m["tool_calls"]
+                ]
+            oai_msgs.append(entry)
+        elif role == "tool":
+            oai_msgs.append({
+                "role": "tool",
+                "tool_call_id": m["tool_call_id"],
+                "content": m["content"],
+            })
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": oai_msgs,
+        "temperature": 0.0,
+    }
+    if tool_specs:
+        payload["tools"] = [
+            {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
+            for t in tool_specs
+        ]
+        payload["tool_choice"] = "auto"
+
+    r = httpx.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=18.0,
+    )
+    r.raise_for_status()
+    data = r.json()
+    choice = data["choices"][0]["message"]
+    usage = data.get("usage") or {}
+    in_tok = int(usage.get("prompt_tokens") or 0)
+    out_tok = int(usage.get("completion_tokens") or 0)
+    text = (choice.get("content") or "").strip()
+    tcs: list[tuple[str, str, dict[str, Any]]] = []
+    for raw_tc in choice.get("tool_calls") or []:
+        fn = raw_tc.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+            if not isinstance(args, dict):
+                args = {}
+        except Exception:
+            args = {}
+        tcs.append((raw_tc.get("id") or f"call_{uuid.uuid4().hex[:12]}", fn.get("name", ""), args))
+    return text, tcs, in_tok, out_tok
+
+
+def _run_llm_with_failover(
+    chain: list[tuple[str, str]],
+    sys_prompt: str,
+    messages: list[dict[str, Any]],
+    tool_specs: list[dict[str, Any]],
+) -> tuple[str, list[tuple[str, str, dict[str, Any]]], str, int, int, Any]:
+    """Try every configured provider/model in order with zero lost context on rollback."""
+    last_err: Exception | None = None
+    for provider, model in chain:
+        try:
+            if provider == "gemini":
+                text, tcs, it, ot, raw_parts = _call_gemini_step(model, sys_prompt, messages, tool_specs)
+                return text, tcs, f"{provider}:{model}", it, ot, raw_parts
+            text, tcs, it, ot = _call_groq_step(model, sys_prompt, messages, tool_specs)
+            return text, tcs, f"{provider}:{model}", it, ot, None
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise last_err or RuntimeError("All LLM providers failed")
 
 
 def _parse_mcp_result(raw: Any) -> dict[str, Any]:
@@ -180,30 +360,6 @@ async def _mcp_session(token: str) -> AsyncIterator[ClientSession]:
             yield session
 
 
-def _call_gemini_with_fallback(
-    client: genai.Client,
-    contents: list[types.Content],
-    config: types.GenerateContentConfig,
-) -> tuple[Any, str]:
-    models: list[str] = []
-    for candidate in (GEMINI_MODEL, GEMINI_FALLBACK_MODEL, "gemini-3-flash-preview"):
-        if candidate and candidate not in models:
-            models.append(candidate)
-    last_err: Exception | None = None
-    for attempt in range(2):
-        for model_name in models:
-            try:
-                resp = client.models.generate_content(model=model_name, contents=contents, config=config)
-                return resp, model_name
-            except Exception as exc:
-                last_err = exc
-                # If rate-limited (429), immediately try the next model with its own quota.
-                continue
-        if attempt == 0:
-            time.sleep(8.0 if "429" in str(last_err) or "RESOURCE_EXHAUSTED" in str(last_err) else 2.0)
-    raise last_err or RuntimeError("Gemini call failed")
-
-
 async def run_agent_turn(
     user: dict[str, Any],
     token: str,
@@ -211,23 +367,20 @@ async def run_agent_turn(
     history: list[dict[str, str]] | None = None,
     meal_context: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
-    """Run one streaming Genie turn over the real /mcp endpoint."""
+    """Run one streaming Genie turn over the real /mcp endpoint with multi-provider failover."""
     t0 = time.perf_counter()
     hist = history or []
     user_msg = (message or "").strip()
     tool_calls_count = 0
     in_tokens = 0
     out_tokens = 0
-    used_model = GEMINI_MODEL
+    used_model = "none"
     placed_order: dict[str, Any] | None = None
 
-    # Confirmation gate IN CODE: check pending preview + bare affirmative before touching LLM.
+    # Confirmation gate IN CODE: check pending preview + bare affirmative before touching any LLM.
     pending = _get_pending_confirmation(user["id"])
     bare_yes = is_bare_affirmative(user_msg)
-    allow_place_order = bool(pending and bare_yes)
-
-    if allow_place_order and pending:
-        # If order is >₹2000 or over-budget and the user has NOT yet seen the warning, ask again!
+    if pending and bare_yes:
         if not _prior_warned_about_flags(hist, pending):
             snap = json.loads(pending["snapshot_json"])
             warn_data = {
@@ -236,8 +389,7 @@ async def run_agent_turn(
                 "requires_high_value_ack": bool(pending["requires_high_value_ack"]),
                 "over_budget": bool(pending["over_budget"]),
             }
-            text = _format_preview_summary(warn_data, user)
-            yield {"type": "text", "delta": text}
+            yield {"type": "text", "delta": _format_preview_summary(warn_data, user)}
             yield {
                 "type": "done",
                 "metrics": {
@@ -248,7 +400,6 @@ async def run_agent_turn(
             }
             return
 
-        # Deterministic confirmation execution through /mcp (no hallucinated confirmation_id!).
         async with _mcp_session(token) as session:
             args = {
                 "confirmation_id": pending["id"],
@@ -289,8 +440,9 @@ async def run_agent_turn(
             }
             return
 
-    if not GEMINI_API_KEY:
-        yield {"type": "error", "message": "GEMINI_API_KEY is not configured on the backend."}
+    chain = _provider_chain()
+    if not chain:
+        yield {"type": "error", "message": "No LLM API key configured (set GEMINI_API_KEY and/or GROQ_API_KEY)."}
         yield {"type": "done", "metrics": {"model": "none", "tool_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "latency_ms": 0}}
         return
 
@@ -309,28 +461,23 @@ async def run_agent_turn(
         context_line=f"- Context: {meal_context}" if meal_context else "",
     )
 
-    client = genai.Client(api_key=GEMINI_API_KEY, http_options=types.HttpOptions(timeout=20000))
-    contents: list[types.Content] = []
+    messages: list[dict[str, Any]] = []
     for m in hist[-12:]:
-        role = "model" if m.get("role") == "assistant" else "user"
         txt = (m.get("content") or "").strip()
         if txt:
-            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_msg)]))
+            messages.append({"role": "assistant" if m.get("role") == "assistant" else "user", "content": txt})
+    messages.append({"role": "user", "content": user_msg})
 
     async with _mcp_session(token) as session:
         mcp_tools = (await session.list_tools()).tools
-        decls = _build_declarations(mcp_tools, allow_place_order=False)
-        config = types.GenerateContentConfig(
-            system_instruction=sys_prompt,
-            tools=[types.Tool(function_declarations=decls)],
-            temperature=0.0,
-        )
+        tool_specs = _build_tool_specs(mcp_tools, allow_place_order=False)
 
         final_text = ""
         for _ in range(8):
             try:
-                resp, used_model = await asyncio.to_thread(_call_gemini_with_fallback, client, contents, config)
+                text, tcs, used_model, it, ot, gemini_parts = await asyncio.to_thread(
+                    _run_llm_with_failover, chain, sys_prompt, messages, tool_specs
+                )
             except Exception as exc:
                 yield {"type": "error", "message": f"LLM provider error: {type(exc).__name__}. Please retry."}
                 yield {
@@ -338,32 +485,26 @@ async def run_agent_turn(
                     "metrics": {
                         "model": used_model, "tool_calls": tool_calls_count,
                         "input_tokens": in_tokens, "output_tokens": out_tokens,
-                        "cost_usd": _estimate_cost_usd(used_model, in_tokens, out_tokens),
+                        "cost_usd": _estimate_cost_usd(used_model.split(":", 1)[-1], in_tokens, out_tokens),
                         "latency_ms": round((time.perf_counter() - t0) * 1000),
                     },
                 }
                 return
 
-            usage = getattr(resp, "usage_metadata", None)
-            if usage:
-                in_tokens += int(getattr(usage, "prompt_token_count", 0) or 0)
-                out_tokens += int(getattr(usage, "candidates_token_count", 0) or 0)
+            in_tokens += it
+            out_tokens += ot
 
-            cand = (resp.candidates or [None])[0]
-            if not cand or not cand.content or not cand.content.parts:
-                break
-            contents.append(cand.content)
-
-            fn_calls = [p.function_call for p in cand.content.parts if getattr(p, "function_call", None)]
-            text_parts = [p.text for p in cand.content.parts if getattr(p, "text", None)]
-            if not fn_calls:
-                final_text = "".join(text_parts).strip()
+            if not tcs:
+                final_text = text
                 break
 
-            fn_responses: list[types.Part] = []
-            for fc in fn_calls:
-                name = fc.name
-                args = dict(fc.args or {})
+            tc_entries = [{"id": cid, "name": name, "args": args} for cid, name, args in tcs]
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": text, "tool_calls": tc_entries}
+            if gemini_parts is not None:
+                assistant_msg["gemini_parts"] = gemini_parts
+            messages.append(assistant_msg)
+
+            for cid, name, args in tcs:
                 # Hard runtime belt-and-suspenders: never allow place_order inside the non-confirmed loop.
                 if name == "place_order":
                     parsed = {
@@ -389,15 +530,17 @@ async def run_agent_turn(
                     + json.dumps(parsed["data"], ensure_ascii=False)
                     + "\n</tool_data>"
                 )
-                fn_responses.append(
-                    types.Part.from_function_response(name=name, response={"result": wrapped, "is_error": parsed["is_error"]})
-                )
-            contents.append(types.Content(role="user", parts=fn_responses))
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": cid,
+                    "name": name,
+                    "content": wrapped,
+                    "is_error": parsed["is_error"],
+                })
 
         if not final_text:
             final_text = "I checked the menu for you — tell me which dish or adjustment you'd like!"
 
-        # Emit reply chunks for smooth streaming UX.
         chunk = 48
         for i in range(0, len(final_text), chunk):
             yield {"type": "text", "delta": final_text[i:i + chunk]}
@@ -409,7 +552,7 @@ async def run_agent_turn(
             "tool_calls": tool_calls_count,
             "input_tokens": in_tokens,
             "output_tokens": out_tokens,
-            "cost_usd": _estimate_cost_usd(used_model, in_tokens, out_tokens),
+            "cost_usd": _estimate_cost_usd(used_model.split(":", 1)[-1], in_tokens, out_tokens),
             "latency_ms": round((time.perf_counter() - t0) * 1000),
         },
     }
