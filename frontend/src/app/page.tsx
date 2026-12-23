@@ -1,10 +1,11 @@
 "use client";
-// What: Sleek light-mode Genie web app (Auth/Profile, Rich Markdown Chat + Tool Trace, Voice, Live Cart, Live Tracking).
-// Why: Lean, readable React code with zero XSS (pure JSX formatter) and server-authoritative cart/order state.
-// Invariants: Never caches prices as truth — always renders server payloads and integer _paise values.
+// What: Editorial 3-column Twiggy Genie ordering workbench (profile/history rail, open chat canvas, receipt tracker).
+// Why: Zero-dependency crisp UI with XSS-safe markdown formatting, local chat persistence, and DB-backed order history.
+// Invariants: Always renders server-authoritative integer _paise prices and order states.
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  API_BASE,
   apiFetch,
   Cart,
   formatINR,
@@ -41,7 +42,6 @@ interface ChatMessage {
   traces?: ToolTrace[];
 }
 
-/** Pure React inline formatter for **bold** and `code` (zero dangerouslySetInnerHTML). */
 function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
   const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return parts.map((part, i) => {
@@ -50,7 +50,7 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
     }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
       return (
-        <code key={`${keyPrefix}_${i}`} className="inline-code">
+        <code key={`${keyPrefix}_${i}`} className="code-pill">
           {part.slice(1, -1)}
         </code>
       );
@@ -60,10 +60,9 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
 }
 
 function RichMessage({ text }: { text: string }) {
-  const lines = text.split("\n");
   return (
-    <div className="rich-text">
-      {lines.map((rawLine, idx) => {
+    <div className="rich">
+      {text.split("\n").map((rawLine, idx) => {
         const line = rawLine.trim();
         if (!line) return <div key={idx} style={{ height: 4 }} />;
         if (line.startsWith("⚠️")) {
@@ -84,6 +83,12 @@ function RichMessage({ text }: { text: string }) {
       })}
     </div>
   );
+}
+
+function statusTagClass(status: string): string {
+  if (status === "DELIVERED") return "state-tag ok";
+  if (status === "CANCELLED") return "state-tag bad";
+  return "state-tag live";
 }
 
 export default function HomePage() {
@@ -115,6 +120,7 @@ export default function HomePage() {
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
+  // Restore saved session on load.
   useEffect(() => {
     const saved = window.localStorage.getItem("twiggy_token");
     if (!saved) return;
@@ -126,28 +132,50 @@ export default function HomePage() {
       .catch(() => window.localStorage.removeItem("twiggy_token"));
   }, []);
 
+  // Hydrate cart, persisted order history, suggestions, and per-user chat history.
   useEffect(() => {
     if (!token || !user) return;
     refreshSidebar(token);
     apiFetch<Suggestions>("/api/suggestions", token)
       .then(setSuggestions)
       .catch(() => {});
-    if (messages.length === 0) {
-      setMessages([
-        {
-          id: "welcome",
-          role: "assistant",
-          content: `Namaste! I'm **Genie** — your **${user.diet}** food assistant in **${user.city}**${
-            user.allergens.length
-              ? ` (strictly blocking **${user.allergens.join(", ")}**)`
-              : ""
-          }. Ask in English or Hinglish, or tap a quick suggestion above.`,
-        },
-      ]);
+
+    const chatKey = `twiggy_chat_${user.user_id}`;
+    const stored = window.localStorage.getItem(chatKey);
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored) as ChatMessage[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMessages(parsed);
+          return;
+        }
+      } catch {
+        // Fallback to welcome message.
+      }
     }
+    setMessages([
+      {
+        id: "welcome",
+        role: "assistant",
+        content: `Ordering for **${user.city}** · **${user.diet}**${
+          user.allergens.length
+            ? ` · blocking **${user.allergens.join(", ")}**`
+            : ""
+        } · soft budget **₹${user.budget_rupees}**. Ask in English or Hinglish.`,
+      },
+    ]);
   }, [token, user?.user_id]);
 
-  // G3: Live SSE order tracking while activeOrder is in progress.
+  // Persist chat transcript per user in localStorage (survives page reload).
+  useEffect(() => {
+    if (!user || messages.length === 0) return;
+    window.localStorage.setItem(
+      `twiggy_chat_${user.user_id}`,
+      JSON.stringify(messages.slice(-40))
+    );
+  }, [user?.user_id, messages]);
+
+  // Live SSE tracking stream for active order.
   useEffect(() => {
     if (
       !token ||
@@ -203,7 +231,6 @@ export default function HomePage() {
     window.localStorage.setItem("twiggy_token", tok);
     setToken(tok);
     setUser(profile);
-    setMessages([]);
     setActiveOrder(null);
   }
 
@@ -267,6 +294,18 @@ export default function HomePage() {
     }
   }
 
+  function clearChat() {
+    if (!user) return;
+    window.localStorage.removeItem(`twiggy_chat_${user.user_id}`);
+    setMessages([
+      {
+        id: `welcome_${Date.now()}`,
+        role: "assistant",
+        content: `Fresh chat started for **${user.city}** (${user.diet}). Your cart and past orders are unchanged.`,
+      },
+    ]);
+  }
+
   function logout() {
     window.localStorage.removeItem("twiggy_token");
     setToken(null);
@@ -283,7 +322,7 @@ export default function HomePage() {
     setInput("");
 
     const history = messages
-      .filter((m) => m.id !== "welcome")
+      .filter((m) => !m.id.startsWith("welcome"))
       .map((m) => ({ role: m.role, content: m.content }));
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
@@ -447,42 +486,67 @@ export default function HomePage() {
     }
   }
 
+  // ── Unauthenticated Editorial Split View ──
   if (!token || !user) {
     return (
-      <main className="auth-shell">
-        <section className="auth-card">
-          <div className="brand-mark">
-            <span className="brand-dot">T</span>
-            <span>Twiggy Genie</span>
-          </div>
-          <p className="auth-subtitle">
-            Order safely over MCP — allergen, diet &amp; budget rules enforced in code.
-          </p>
-          <div className="auth-pills">
-            <span className="mini-pill">6 Indian Cities</span>
-            <span className="mini-pill">Remote /mcp</span>
-            <span className="mini-pill">Hinglish + Voice</span>
+      <main className="auth-page">
+        <section className="auth-editorial">
+          <div>
+            <span className="wordmark">
+              twiggy<span className="wordmark-dot">.</span>
+            </span>
+            <span className="wordmark-sub">genie / mcp</span>
           </div>
 
-          <div className="tabs">
+          <div>
+            <h1 className="editorial-headline">
+              Safe food ordering for any AI assistant.
+            </h1>
+            <p className="editorial-lead">
+              Order over natural language in English or Hinglish — or connect
+              Claude Desktop, Cursor, or MCP Inspector directly to{" "}
+              <code className="code-pill">/mcp</code>. Allergens, diet laws,
+              closed restaurants, and order confirmation IDs are enforced in
+              deterministic Python code, never just the prompt.
+            </p>
+          </div>
+
+          <div className="spec-grid">
+            <div>
+              <div className="spec-label">Catalog</div>
+              <div className="spec-val">120 / 3,000</div>
+            </div>
+            <div>
+              <div className="spec-label">MCP Tools</div>
+              <div className="spec-val">8 typed</div>
+            </div>
+            <div>
+              <div className="spec-label">Cities</div>
+              <div className="spec-val">6 India</div>
+            </div>
+          </div>
+        </section>
+
+        <section className="auth-form-col">
+          <div className="mode-switch">
             <button
-              className={`tab ${authMode === "signup" ? "active" : ""}`}
+              className={`mode-btn ${authMode === "signup" ? "active" : ""}`}
               onClick={() => setAuthMode("signup")}
             >
-              Sign up
+              Create account
             </button>
             <button
-              className={`tab ${authMode === "login" ? "active" : ""}`}
+              className={`mode-btn ${authMode === "login" ? "active" : ""}`}
               onClick={() => setAuthMode("login")}
             >
               Log in
             </button>
           </div>
 
-          {authError && <div className="error-box">{authError}</div>}
+          {authError && <div className="alert-err">{authError}</div>}
 
           <form onSubmit={handleAuthSubmit}>
-            <div className="grid-2">
+            <div className="row-2">
               <div className="field">
                 <label>Email</label>
                 <input
@@ -508,7 +572,7 @@ export default function HomePage() {
 
             {authMode === "signup" && (
               <>
-                <div className="grid-2">
+                <div className="row-2">
                   <div className="field">
                     <label>Diet</label>
                     <select
@@ -533,7 +597,7 @@ export default function HomePage() {
                     </select>
                   </div>
                 </div>
-                <div className="grid-2">
+                <div className="row-2">
                   <div className="field">
                     <label>Soft budget (₹)</label>
                     <input
@@ -553,12 +617,12 @@ export default function HomePage() {
                 </div>
                 <div className="field">
                   <label>Allergens to hard-block</label>
-                  <div className="chips">
+                  <div className="tag-row">
                     {ALLERGENS.map((a) => (
                       <button
                         type="button"
                         key={a}
-                        className={`chip ${allergens.includes(a) ? "selected" : ""}`}
+                        className={`tag ${allergens.includes(a) ? "selected" : ""}`}
                         onClick={() => toggleAllergen(a)}
                       >
                         {a}
@@ -575,26 +639,27 @@ export default function HomePage() {
               disabled={busyAuth}
             >
               {busyAuth
-                ? "Please wait..."
+                ? "Please wait…"
                 : authMode === "signup"
-                ? "Create account & chat"
+                ? "Sign up & open Genie"
                 : "Log in"}
             </button>
           </form>
 
           <button
-            className="btn btn-ghost"
+            className="btn btn-line"
             style={{ width: "100%", marginTop: 8 }}
             onClick={handleQuickDemo}
             disabled={busyAuth}
           >
-            Instant Guest Session (with selected profile)
+            Start instant guest session
           </button>
         </section>
       </main>
     );
   }
 
+  // ── Authenticated 3-Column Workbench ──
   const lastBot = [...messages].reverse().find((m) => m.role === "assistant");
   const lastPreviewed =
     Boolean(cart?.items.length) &&
@@ -605,88 +670,208 @@ export default function HomePage() {
   const overBudget = Boolean(cart && cart.total_paise > user.budget_paise);
 
   return (
-    <main className="app-shell">
-      <header className="topbar">
-        <div className="brand-mark">
-          <span className="brand-dot">T</span>
-          <span>Twiggy Genie</span>
-        </div>
-        <div className="profile-badges">
-          <span className="badge badge-brand">{user.diet.toUpperCase()}</span>
-          <span className="badge">{user.city}</span>
-          <span className="badge tabular">Budget ₹{user.budget_rupees}</span>
-          {user.allergens.length > 0 && (
-            <span className="badge badge-danger">
-              No: {user.allergens.join(", ")}
-            </span>
-          )}
+    <main className="workbench">
+      {/* Left Rail: Brand, Profile, Persisted Order History, MCP Access */}
+      <aside className="left-rail">
+        <div className="rail-head">
+          <span className="wordmark" style={{ fontSize: "1.4rem" }}>
+            twiggy<span className="wordmark-dot">.</span>
+          </span>
           <button
-            className="chip"
+            className="mini-toggle"
+            onClick={clearChat}
+            title="Start fresh chat"
+          >
+            + chat
+          </button>
+        </div>
+
+        <div className="rail-scroll">
+          <section>
+            <div className="rail-section-title">
+              <span>Profile</span>
+              <button
+                style={{
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  color: "var(--accent)",
+                  fontFamily: "var(--mono)",
+                  fontSize: "0.66rem",
+                }}
+                onClick={() => {
+                  setDiet(user.diet);
+                  setAllergens(user.allergens);
+                  setCity(user.city);
+                  setAddress(user.address);
+                  setBudget(user.budget_rupees);
+                  setShowProfileModal(true);
+                }}
+              >
+                edit
+              </button>
+            </div>
+            <div className="profile-block">
+              <div className="profile-line">
+                <span>Diet</span>
+                <strong>{user.diet}</strong>
+              </div>
+              <div className="profile-line">
+                <span>City</span>
+                <strong>{user.city}</strong>
+              </div>
+              <div className="profile-line">
+                <span>Soft budget</span>
+                <strong className="mono">₹{user.budget_rupees}</strong>
+              </div>
+              {user.email && (
+                <div className="profile-line">
+                  <span>Account</span>
+                  <strong
+                    style={{
+                      fontSize: "0.72rem",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      maxWidth: 120,
+                    }}
+                  >
+                    {user.email}
+                  </strong>
+                </div>
+              )}
+              {user.allergens.length > 0 && (
+                <div className="allergen-row">
+                  {user.allergens.map((a) => (
+                    <span key={a} className="allergen-chip">
+                      no {a}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section>
+            <div className="rail-section-title">
+              <span>Order History</span>
+              <span className="mono">{orders.length}</span>
+            </div>
+            {orders.length === 0 ? (
+              <p className="empty-note" style={{ paddingTop: 2 }}>
+                Confirmed orders persist here in Postgres.
+              </p>
+            ) : (
+              orders.map((o) => (
+                <button
+                  key={o.order_id}
+                  className={`order-list-item ${
+                    activeOrder?.order_id === o.order_id ? "selected" : ""
+                  }`}
+                  onClick={() => setActiveOrder(o)}
+                >
+                  <div className="order-list-top">
+                    <span>{o.restaurant_name}</span>
+                    <span className="mono">{formatINR(o.total_paise)}</span>
+                  </div>
+                  <div className="order-list-sub">
+                    <span>{o.status}</span>
+                    <span>{o.order_id.slice(0, 10)}</span>
+                  </div>
+                </button>
+              ))
+            )}
+          </section>
+        </div>
+
+        <div className="mcp-box">
+          <div className="rail-section-title" style={{ marginBottom: 0 }}>
+            <span>MCP Endpoint</span>
+          </div>
+          <div className="mcp-endpoint" title={`${API_BASE}/mcp`}>
+            {API_BASE}/mcp
+          </div>
+          <button
+            className="btn btn-line"
+            style={{ width: "100%", padding: "6px 10px", fontSize: "0.76rem" }}
             onClick={() => {
               navigator.clipboard.writeText(token);
               setCopiedMcp(true);
               setTimeout(() => setCopiedMcp(false), 1800);
             }}
-            title="Copy your MCP Bearer token for Claude Desktop / MCP Inspector"
           >
-            {copiedMcp ? "Copied!" : "Copy MCP token"}
+            {copiedMcp ? "Bearer token copied" : "Copy bearer token"}
           </button>
-          <button
-            className="chip"
-            onClick={() => {
-              setDiet(user.diet);
-              setAllergens(user.allergens);
-              setCity(user.city);
-              setAddress(user.address);
-              setBudget(user.budget_rupees);
-              setShowProfileModal(true);
-            }}
-          >
-            Profile
-          </button>
-          <button className="chip" onClick={logout}>
-            Logout
-          </button>
+          <div className="rail-foot-actions">
+            <button
+              className="btn btn-line"
+              style={{ padding: "6px 8px", fontSize: "0.74rem" }}
+              onClick={() => {
+                setDiet(user.diet);
+                setAllergens(user.allergens);
+                setCity(user.city);
+                setAddress(user.address);
+                setBudget(user.budget_rupees);
+                setShowProfileModal(true);
+              }}
+            >
+              Settings
+            </button>
+            <button
+              className="btn btn-line"
+              style={{ padding: "6px 8px", fontSize: "0.74rem" }}
+              onClick={logout}
+            >
+              Log out
+            </button>
+          </div>
         </div>
-      </header>
+      </aside>
 
-      <div className="workspace">
-        <section className="panel chat-panel">
-          {suggestions && (
-            <div className="context-strip">
-              <div className="context-head">
-                <span className="context-slot">
-                  <span className="live-dot" />
-                  {suggestions.meal_slot} · {suggestions.ist_time}
-                </span>
-                {suggestions.weather_note && (
-                  <span className="muted">{suggestions.weather_note}</span>
-                )}
-              </div>
-              <div className="chips">
-                {suggestions.quick_prompts.map((p) => (
-                  <button key={p} className="chip" onClick={() => sendMessage(p)}>
-                    {p}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+      {/* Center: Clean Editorial Conversation Canvas */}
+      <section className="chat-main">
+        <header className="chat-header">
+          <div className="context-meta">
+            <span className="status-dot" />
+            <strong style={{ fontWeight: 600 }}>
+              {suggestions ? `${suggestions.meal_slot} · ${suggestions.ist_time}` : "Genie live"}
+            </strong>
+            {suggestions?.weather_note && (
+              <span style={{ color: "var(--muted)" }}>
+                — {suggestions.weather_note}
+              </span>
+            )}
+          </div>
+          <span className="mono" style={{ fontSize: "0.68rem", color: "var(--muted)" }}>
+            chat saved locally · orders saved in postgres
+          </span>
+        </header>
 
-          <div className="messages">
-            {messages.map((m) => (
-              <div key={m.id} className={`msg-row ${m.role}`}>
-                {m.role === "assistant" && <div className="avatar">G</div>}
-                <div className={`msg msg-${m.role}`}>
+        <div className="chat-scroll">
+          <div className="chat-inner">
+            {messages.map((m) =>
+              m.role === "user" ? (
+                <div key={m.id} className="turn-user">
+                  {m.content}
+                </div>
+              ) : (
+                <div key={m.id} className="turn-assistant">
+                  <div className="turn-label">
+                    <span>genie</span>
+                    {m.traces && m.traces.length > 0 && (
+                      <span style={{ color: "var(--muted)", fontWeight: 400 }}>
+                        {m.traces.length} tool{m.traces.length > 1 ? "s" : ""}
+                      </span>
+                    )}
+                  </div>
                   {m.traces && m.traces.length > 0 && (
-                    <div className="trace-list">
+                    <div className="trace-strip">
                       {m.traces.map((tr, i) => (
                         <details
                           key={`${m.id}_${i}`}
-                          className={`trace-pill ${tr.is_error ? "err" : "ok"}`}
+                          className={`trace-item ${tr.is_error ? "err" : ""}`}
                         >
                           <summary>
-                            <span>{tr.is_error ? "✕" : "●"}</span>
+                            <span>{tr.is_error ? "×" : "→"}</span>
                             {tr.name}
                           </summary>
                           <pre>
@@ -703,46 +888,58 @@ export default function HomePage() {
                   {m.content ? (
                     <RichMessage text={m.content} />
                   ) : streaming ? (
-                    <div className="typing-dots">
-                      <span />
-                      <span />
-                      <span />
-                    </div>
+                    <div className="loading-line">calling /mcp…</div>
                   ) : null}
                 </div>
+              )
+            )}
+
+            {suggestions && messages.length <= 1 && (
+              <div className="starter-grid">
+                {suggestions.quick_prompts.map((p) => (
+                  <button
+                    key={p}
+                    className="starter-btn"
+                    onClick={() => sendMessage(p)}
+                  >
+                    {p}
+                  </button>
+                ))}
               </div>
-            ))}
+            )}
             <div ref={chatEndRef} />
           </div>
+        </div>
 
-          {lastPreviewed && !streaming && (
-            <div className="confirm-bar">
-              <span>
-                {overBudget
-                  ? `Total exceeds your ₹${user.budget_rupees} soft budget — confirm only if you want to proceed.`
-                  : "Preview ready — confirm to place your order."}
-              </span>
-              <div style={{ display: "flex", gap: 6 }}>
-                <button
-                  className="btn btn-primary"
-                  style={{ padding: "6px 12px", fontSize: "0.78rem" }}
-                  onClick={() => sendMessage("yes")}
-                >
-                  Yes, place order
-                </button>
-                <button
-                  className="btn btn-ghost"
-                  style={{ padding: "6px 10px", fontSize: "0.78rem" }}
-                  onClick={() => setInput("Make it two")}
-                >
-                  Edit
-                </button>
-              </div>
+        {lastPreviewed && !streaming && (
+          <div className="confirm-strip">
+            <span>
+              {overBudget
+                ? `Over ₹${user.budget_rupees} soft budget — confirm only if intentional.`
+                : "Order preview is ready. Reply yes or confirm below."}
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className="btn btn-primary"
+                style={{ padding: "6px 12px", fontSize: "0.78rem" }}
+                onClick={() => sendMessage("yes")}
+              >
+                Confirm &amp; place order
+              </button>
+              <button
+                className="btn btn-line"
+                style={{ padding: "6px 10px", fontSize: "0.78rem" }}
+                onClick={() => setInput("Make it two")}
+              >
+                Edit cart
+              </button>
             </div>
-          )}
+          </div>
+        )}
 
+        <div className="composer-wrap">
           <form
-            className="composer"
+            className="composer-bar"
             onSubmit={(e) => {
               e.preventDefault();
               sendMessage();
@@ -750,195 +947,166 @@ export default function HomePage() {
           >
             <button
               type="button"
-              className={`btn btn-ghost icon-btn mic-btn ${
-                listening ? "listening" : ""
-              }`}
+              className={`mini-toggle ${listening ? "listening" : ""}`}
               onClick={startVoiceInput}
               title="Voice input (Web Speech API)"
             >
-              {listening ? "● Rec" : "Mic"}
+              {listening ? "rec" : "mic"}
             </button>
             <button
               type="button"
-              className={`chip ${voiceOut ? "selected" : ""}`}
+              className={`mini-toggle ${voiceOut ? "on" : ""}`}
               onClick={() => setVoiceOut((v) => !v)}
               title="Read replies aloud"
             >
-              {voiceOut ? "TTS On" : "TTS Off"}
+              {voiceOut ? "tts on" : "tts"}
             </button>
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask Genie in English or Hinglish…"
+              placeholder="Ask in English or Hinglish…"
               disabled={streaming}
             />
             <button
-              className="btn btn-primary"
+              className="btn btn-ink"
+              style={{ padding: "7px 14px", fontSize: "0.8rem" }}
               disabled={streaming || !input.trim()}
             >
               {streaming ? "…" : "Send"}
             </button>
           </form>
+        </div>
+      </section>
+
+      {/* Right Pane: Thermal-Receipt Cart + Order Status Timeline */}
+      <aside className="right-pane">
+        <section className="receipt">
+          <div className="receipt-head">
+            <span className="receipt-title">Cart</span>
+            {cart && cart.items.length > 0 && (
+              <span className="state-tag mono">v{cart.version}</span>
+            )}
+          </div>
+          {!cart || cart.items.length === 0 ? (
+            <p className="empty-note">Empty — ask Genie to add dishes.</p>
+          ) : (
+            <>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: "0.84rem",
+                  marginBottom: 8,
+                }}
+              >
+                <strong>{cart.restaurant_name}</strong>
+                <span className="mono" style={{ color: "var(--muted)" }}>
+                  ~{cart.eta_minutes}m
+                </span>
+              </div>
+              {cart.items.map((it) => (
+                <div key={it.dish_id} className="r-line">
+                  <span>
+                    <span className="r-qty">{it.quantity}×</span>
+                    {it.name}
+                  </span>
+                  <span className="mono">{formatINR(it.line_total_paise)}</span>
+                </div>
+              ))}
+              <div style={{ marginTop: 8 }}>
+                <div className="r-meta-row">
+                  <span>Subtotal</span>
+                  <span className="mono">{formatINR(cart.subtotal_paise)}</span>
+                </div>
+                <div className="r-meta-row">
+                  <span>Delivery</span>
+                  <span className="mono">{formatINR(cart.delivery_fee_paise)}</span>
+                </div>
+                <div className="r-meta-row">
+                  <span>GST (5%)</span>
+                  <span className="mono">{formatINR(cart.taxes_paise)}</span>
+                </div>
+              </div>
+              <div className="r-total">
+                <span>Total</span>
+                <span className="mono">{formatINR(cart.total_paise)}</span>
+              </div>
+              {overBudget && (
+                <div className="warn-callout">
+                  Exceeds ₹{user.budget_rupees} soft budget. Explicit yes required to order.
+                </div>
+              )}
+            </>
+          )}
         </section>
 
-        <aside className="side-stack">
-          <section className="panel">
-            <div className="side-body">
-              <div className="side-title">
-                <span>Live Cart</span>
-                {cart && cart.items.length > 0 && (
-                  <span className="badge badge-brand tabular">v{cart.version}</span>
-                )}
+        <section className="receipt">
+          <div className="receipt-head">
+            <span className="receipt-title">Order Tracker</span>
+            {activeOrder && (
+              <span className={statusTagClass(activeOrder.status)}>
+                {activeOrder.status}
+              </span>
+            )}
+          </div>
+          {!activeOrder ? (
+            <p className="empty-note">
+              Placed orders stream live updates over SSE here.
+            </p>
+          ) : (
+            <>
+              <div style={{ fontWeight: 700, fontSize: "0.88rem" }}>
+                {activeOrder.restaurant_name}
               </div>
-              {!cart || cart.items.length === 0 ? (
-                <div className="empty-state">
-                  Your cart is empty. Ask Genie for a meal suggestion!
+              <div
+                className="mono"
+                style={{ fontSize: "0.69rem", color: "var(--muted)", marginTop: 3 }}
+              >
+                {activeOrder.order_id} · {formatINR(activeOrder.total_paise)} · ~
+                {activeOrder.eta_minutes}m
+              </div>
+              {activeOrder.status === "CANCELLED" ? (
+                <div className="alert-err" style={{ marginTop: 10, marginBottom: 0 }}>
+                  Cancelled — terminal state.
                 </div>
               ) : (
-                <>
-                  <div className="cart-rest">
-                    <strong>{cart.restaurant_name}</strong>
-                    <span className="badge tabular">~{cart.eta_minutes} min</span>
-                  </div>
-                  {cart.items.map((it) => (
-                    <div key={it.dish_id} className="cart-line">
-                      <span>
-                        <span className="cart-qty">{it.quantity}×</span>
-                        {it.name}
-                      </span>
-                      <strong className="tabular">
-                        {formatINR(it.line_total_paise)}
-                      </strong>
-                    </div>
-                  ))}
-                  <div className="cart-totals">
-                    <div className="cart-totals-row">
-                      <span>Subtotal</span>
-                      <span className="tabular">
-                        {formatINR(cart.subtotal_paise)}
-                      </span>
-                    </div>
-                    <div className="cart-totals-row">
-                      <span>Delivery fee</span>
-                      <span className="tabular">
-                        {formatINR(cart.delivery_fee_paise)}
-                      </span>
-                    </div>
-                    <div className="cart-totals-row">
-                      <span>GST (5%)</span>
-                      <span className="tabular">{formatINR(cart.taxes_paise)}</span>
-                    </div>
-                  </div>
-                  <div className="cart-grand">
-                    <span>Total</span>
-                    <span className="tabular">{formatINR(cart.total_paise)}</span>
-                  </div>
-                  {overBudget && (
-                    <div className="budget-note">
-                      Over your ₹{user.budget_rupees} budget — requires explicit confirmation.
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </section>
-
-          <section className="panel">
-            <div className="side-body">
-              <div className="side-title">
-                <span>Live Order Tracking</span>
-                {activeOrder && (
-                  <span
-                    className={`badge ${
-                      activeOrder.status === "DELIVERED"
-                        ? "badge-ok"
-                        : activeOrder.status === "CANCELLED"
-                        ? "badge-danger"
-                        : "badge-brand"
-                    }`}
-                  >
-                    {activeOrder.status.replaceAll("_", " ")}
-                  </span>
-                )}
-              </div>
-              {!activeOrder ? (
-                <div className="empty-state">
-                  Confirmed orders stream status updates live via SSE.
-                </div>
-              ) : (
-                <>
-                  <p style={{ fontWeight: 700, fontSize: "0.88rem" }}>
-                    {activeOrder.restaurant_name}
-                  </p>
-                  <div className="order-meta">
-                    <code className="inline-code">{activeOrder.order_id}</code>
-                    <span className="tabular">
-                      {formatINR(activeOrder.total_paise)}
-                    </span>
-                    <span className="tabular">~{activeOrder.eta_minutes}m</span>
-                  </div>
-                  {activeOrder.status === "CANCELLED" ? (
-                    <div className="error-box" style={{ marginTop: 12, marginBottom: 0 }}>
-                      Order cancelled permanently.
-                    </div>
-                  ) : (
-                    <div className="stepper">
-                      {LIFECYCLE.map((st, idx) => {
-                        const curIdx = LIFECYCLE.indexOf(activeOrder.status);
-                        const cls =
-                          idx < curIdx ? "done" : idx === curIdx ? "active" : "";
-                        return (
-                          <div key={st} className={`step-row ${cls}`}>
-                            <span className="step-dot" />
-                            <span>{st.replaceAll("_", " ")}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {(activeOrder.status === "PLACED" ||
-                    activeOrder.status === "ACCEPTED") && (
-                    <button
-                      className="btn btn-danger"
-                      style={{ width: "100%", marginTop: 4 }}
-                      onClick={() => cancelActiveOrder(activeOrder.order_id)}
-                    >
-                      Cancel order
-                    </button>
-                  )}
-                </>
-              )}
-              {orders.length > 1 && (
-                <div className="recent-orders">
-                  <p className="muted" style={{ fontSize: "0.73rem", marginBottom: 6 }}>
-                    Recent orders
-                  </p>
-                  <div className="chips">
-                    {orders.slice(0, 4).map((o) => (
-                      <button
-                        key={o.order_id}
-                        className="chip"
-                        onClick={() => setActiveOrder(o)}
-                      >
-                        {o.restaurant_name} · {o.status}
-                      </button>
-                    ))}
-                  </div>
+                <div className="timeline">
+                  {LIFECYCLE.map((st, idx) => {
+                    const curIdx = LIFECYCLE.indexOf(activeOrder.status);
+                    const cls =
+                      idx < curIdx ? "done" : idx === curIdx ? "active" : "";
+                    return (
+                      <div key={st} className={`tl-row ${cls}`}>
+                        <span className="tl-dot" />
+                        <span>{st}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
-            </div>
-          </section>
-        </aside>
-      </div>
+              {(activeOrder.status === "PLACED" ||
+                activeOrder.status === "ACCEPTED") && (
+                <button
+                  className="btn btn-danger"
+                  style={{ width: "100%", marginTop: 6 }}
+                  onClick={() => cancelActiveOrder(activeOrder.order_id)}
+                >
+                  Cancel order
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      </aside>
 
       {showProfileModal && (
         <div className="modal-backdrop" onClick={() => setShowProfileModal(false)}>
-          <div className="auth-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginBottom: 12, letterSpacing: "-0.02em" }}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ fontFamily: "var(--display)", fontSize: "1.15rem", marginBottom: 14 }}>
               Edit Profile
             </h3>
             <form onSubmit={handleSaveProfile}>
-              <div className="grid-2">
+              <div className="row-2">
                 <div className="field">
                   <label>Diet</label>
                   <select
@@ -963,7 +1131,7 @@ export default function HomePage() {
                   </select>
                 </div>
               </div>
-              <div className="grid-2">
+              <div className="row-2">
                 <div className="field">
                   <label>Soft budget (₹)</label>
                   <input
@@ -983,12 +1151,12 @@ export default function HomePage() {
               </div>
               <div className="field">
                 <label>Allergens to hard-block</label>
-                <div className="chips">
+                <div className="tag-row">
                   {ALLERGENS.map((a) => (
                     <button
                       type="button"
                       key={a}
-                      className={`chip ${allergens.includes(a) ? "selected" : ""}`}
+                      className={`tag ${allergens.includes(a) ? "selected" : ""}`}
                       onClick={() => toggleAllergen(a)}
                     >
                       {a}
@@ -996,13 +1164,13 @@ export default function HomePage() {
                   ))}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+              <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
                 <button className="btn btn-primary" style={{ flex: 1 }}>
                   Save changes
                 </button>
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-line"
                   onClick={() => setShowProfileModal(false)}
                 >
                   Close

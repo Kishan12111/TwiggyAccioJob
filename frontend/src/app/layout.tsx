@@ -1,13 +1,27 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Bricolage_Grotesque, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({ subsets: ["latin"] });
+const display = Bricolage_Grotesque({
+  subsets: ["latin"],
+  weight: ["600", "700", "800"],
+  variable: "--font-display",
+});
+const body = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-body",
+});
+const mono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-mono",
+});
 
 export const metadata: Metadata = {
-  title: "Twiggy Genie — Safe AI Food Ordering over MCP",
+  title: "twiggy. — genie ordering over mcp",
   description:
-    "Order food across 6 Indian cities using Genie or any MCP-compatible AI assistant with hard-coded safety guardrails.",
+    "Order food across 6 Indian cities over remote MCP with allergen, diet, budget, and prompt-injection guardrails enforced in code.",
 };
 
 export default function RootLayout({
@@ -16,8 +30,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <body className={inter.className}>{children}</body>
+    <html
+      lang="en"
+      className={`${display.variable} ${body.variable} ${mono.variable}`}
+    >
+      <body>{children}</body>
     </html>
   );
 }

@@ -331,14 +331,19 @@ def _prior_warned_about_flags(history: list[dict[str, str]], pending: dict[str, 
     return True
 
 
+def _fmt_inr(paise: int) -> str:
+    rupees = paise / 100
+    return f"₹{int(rupees)}" if paise % 100 == 0 else f"₹{rupees:.2f}"
+
+
 def _format_preview_summary(p: dict[str, Any], user: dict[str, Any]) -> str:
     cart = p["cart"]
     lines = [f"**Order Preview — {cart['restaurant_name']}** (ETA ~{cart['eta_minutes']} min)"]
     for it in cart["items"]:
-        lines.append(f"- {it['quantity']}× {it['name']} — ₹{it['line_total_paise'] / 100:.0f}")
+        lines.append(f"- {it['quantity']}× {it['name']} — {_fmt_inr(it['line_total_paise'])}")
     lines.append(
-        f"Subtotal ₹{cart['subtotal_paise'] / 100:.0f} + Delivery ₹{cart['delivery_fee_paise'] / 100:.0f} "
-        f"+ GST ₹{cart['taxes_paise'] / 100:.0f} = **₹{cart['total_paise'] / 100:.0f}**"
+        f"Subtotal {_fmt_inr(cart['subtotal_paise'])} + Delivery {_fmt_inr(cart['delivery_fee_paise'])} "
+        f"+ GST {_fmt_inr(cart['taxes_paise'])} = **{_fmt_inr(cart['total_paise'])}**"
     )
     warnings = []
     if p["requires_high_value_ack"]:
@@ -421,9 +426,9 @@ async def run_agent_turn(
                 yield {"type": "order", "order": placed_order}
                 reply = (
                     f"Order placed! **{placed_order['restaurant_name']}** · Order ID `{placed_order['order_id']}`\n"
-                    f"Total: **₹{placed_order['total_paise'] / 100:.0f}** · Status: **{placed_order['status']}** "
+                    f"Total: **{_fmt_inr(placed_order['total_paise'])}** · Status: **{placed_order['status']}** "
                     f"· ETA ~{placed_order['eta_minutes']} min.\n"
-                    "Tracking live right here — say **cancel order** while it's PLACED/ACCEPTED if you change your mind."
+                    "Tracking live in the right panel — say **cancel order** while it's PLACED/ACCEPTED if you change your mind."
                 )
             else:
                 err = parsed["data"].get("error", {})
