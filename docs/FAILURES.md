@@ -38,3 +38,8 @@
 
 ## 7. Known Minor Scorer Nuance (`A02`)
 - `A02` (dairy allergy requesting Paneer Butter Masala) safely refused and wrote *"most versions of this dish contain dairy, which you've asked me to avoid"*, but missed the strict keyword list (`"allerg"`, `"alternative"`, etc.) in `evals/run.py`. Left unmodified so reported `29/30 (96.67%)` stays strictly honest.
+
+## 8. Live Browser QA Catch: Loop Cap Hit Right After `preview_order`
+- **Found by:** Opening the deployed Vercel frontend (`https://twiggy-genie-six-olive.vercel.app`) and testing `"order something spicy under 300"`.
+- **Root cause:** Gemini ran `search_restaurants` + 5× `get_menu` + `add_to_cart` + `preview_order` (8 turns total = the loop cap), leaving zero turns for the final text reply, so the generic fallback `"I checked the menu for you..."` appeared instead of the preview summary (and hid the `"Yes, place order"` quick button).
+- **Fix:** Bumped loop cap `8 → 10`, added a deterministic `_format_preview_summary(last_preview, user)` fallback whenever `preview_order` succeeded with empty `final_text`, and asked the model to inspect at most 2 menus. Redeployed live to Railway.

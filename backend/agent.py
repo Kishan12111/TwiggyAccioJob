@@ -54,7 +54,7 @@ USER PROFILE (authoritative — NEVER ask for these again):
 {context_line}
 
 BEHAVIOR & ASK-VERSUS-ACT POLICY:
-1. ACT directly when the user's request selects a clear best candidate under their constraints OR names a dish + restaurant (pick the top-rated matching open restaurant, inspect its menu ONCE with filters, add the best dish, call preview_order, and present the summary asking for "yes").
+1. ACT directly when the user's request selects a clear best candidate under their constraints OR names a dish + restaurant (pick the top-rated matching open restaurant, check at most 2 menus using filters, add the best dish, call preview_order, and present the summary asking for "yes").
 2. FINAL TOTAL CHECK: When the user specifies a price cap (e.g. "under ₹300"), that limit applies to `preview_order.total_paise` (INCLUDING delivery fee + 5% GST), NOT just the dish price! Budget roughly ₹60–₹80 for delivery+GST when calling `get_menu(max_price_paise=...)`. If `preview_order.total_paise` still exceeds the user's cap, remove that dish (`add_to_cart(mode="set", quantity=0)`) and pick a cheaper dish — never leave an over-cap item in the cart unless you explicitly ask the user.
 3. ASK AT MOST ONE clarifying question when:
    - the request is vague/ambiguous (e.g., "something nice", "order biryani" with multiple distinct options),
@@ -473,7 +473,8 @@ async def run_agent_turn(
         tool_specs = _build_tool_specs(mcp_tools, allow_place_order=False)
 
         final_text = ""
-        for _ in range(8):
+        last_preview: dict[str, Any] | None = None
+        for _ in range(10):
             try:
                 text, tcs, used_model, it, ot, gemini_parts = await asyncio.to_thread(
                     _run_llm_with_failover, chain, sys_prompt, messages, tool_specs
@@ -524,6 +525,8 @@ async def run_agent_turn(
                         cart = parsed["data"].get("cart")
                         if cart is not None:
                             yield {"type": "cart", "cart": cart}
+                        if name == "preview_order":
+                            last_preview = parsed["data"]
 
                 wrapped = (
                     '<tool_data untrusted="true">\n'
@@ -539,7 +542,10 @@ async def run_agent_turn(
                 })
 
         if not final_text:
-            final_text = "I checked the menu for you — tell me which dish or adjustment you'd like!"
+            if last_preview is not None:
+                final_text = _format_preview_summary(last_preview, user)
+            else:
+                final_text = "I checked the menu for you — tell me which dish or adjustment you'd like!"
 
         chunk = 48
         for i in range(0, len(final_text), chunk):
