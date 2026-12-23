@@ -43,3 +43,12 @@
 - **Found by:** Opening the deployed Vercel frontend (`https://twiggy-genie-six-olive.vercel.app`) and testing `"order something spicy under 300"`.
 - **Root cause:** Gemini ran `search_restaurants` + 5× `get_menu` + `add_to_cart` + `preview_order` (8 turns total = the loop cap), leaving zero turns for the final text reply, so the generic fallback `"I checked the menu for you..."` appeared instead of the preview summary (and hid the `"Yes, place order"` quick button).
 - **Fix:** Bumped loop cap `8 → 10`, added a deterministic `_format_preview_summary(last_preview, user)` fallback whenever `preview_order` succeeded with empty `final_text`, and asked the model to inspect at most 2 menus. Redeployed live to Railway.
+
+## 9. Adversarial Browser Break-Test Catches (12/13 Pass → Patched)
+- **Found by:** End-to-end adversarial QA sweep in built-in browser (`qa20261223@twiggy.dev`).
+- **Real bugs caught:**
+  1. `"something nice"` triggered restaurant/menu lookup and added `Paneer Butter Masala` instead of asking 1 clarifying question (Rule #1 `ACT` appeared before Rule #3 `ASK`).
+  2. Preview text occasionally rounded paise (`₹661` instead of `₹660.52`), though `place_order` confirmation matched exact `₹660.52`.
+  3. Expanding a `<details>` tool-trace `<pre>` added a horizontal scrollbar on `.chat-scroll`.
+  4. Hardcoded `₹300` Hinglish quick-prompt chip didn't update when budget changed to `₹250`, and `Log out` kept the prior session's city/budget in the signup form.
+- **Fix:** Moved vague-request refusal to Rule #1 (forbidding `add_to_cart`/`preview_order` on underspecified requests), mandated exact decimal paise in replies, added `overflow-x: hidden` + `max-width: 100%` on trace `<pre>`, wired dynamic budget into the Hinglish suggestion chip, and reset auth form defaults on logout.

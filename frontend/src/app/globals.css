@@ -495,6 +495,7 @@ select {
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 24px 28px;
 }
 
@@ -576,6 +577,7 @@ select {
   border-radius: 4px;
   padding: 2px 7px;
   color: var(--ink-2);
+  max-width: 100%;
 }
 
 .trace-item summary {
@@ -594,7 +596,8 @@ select {
 
 .trace-item pre {
   margin-top: 6px;
-  max-width: 560px;
+  width: 100%;
+  max-width: 100%;
   max-height: 200px;
   overflow: auto;
   font-size: 0.67rem;
@@ -602,6 +605,7 @@ select {
   color: #f3f1ec;
   padding: 10px;
   border-radius: 4px;
+  box-sizing: border-box;
 }
 
 .rich {

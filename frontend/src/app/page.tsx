@@ -314,6 +314,11 @@ export default function HomePage() {
     setOrders([]);
     setActiveOrder(null);
     setMessages([]);
+    setCity("Bengaluru");
+    setAddress("Indiranagar, Bengaluru");
+    setBudget(500);
+    setDiet("veg");
+    setAllergens(["peanut"]);
   }
 
   async function sendMessage(textRaw?: string) {

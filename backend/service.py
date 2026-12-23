@@ -906,10 +906,11 @@ async def get_contextual_suggestions(user: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         weather_note = None
 
+    cap = max(150, int(user["budget_paise"]) // 100)
     prompts = [
-        f"Something tasty for {meal_slot.lower()} under ₹{max(150, int(user['budget_paise']) // 100)}",
+        f"Something tasty for {meal_slot.lower()} under ₹{cap}",
         f"Best {picks[0]} near me in 35 mins",
-        f"Kuch spicy aur veg dikhao under ₹300",
+        f"Kuch spicy aur veg dikhao under ₹{cap}",
     ]
     usual = get_usual_summary(user)
     if usual:
