@@ -11,14 +11,16 @@ Order food safely across 6 Indian cities (`Bengaluru`, `Mumbai`, `Delhi`, `Hyder
 - **Tests & Evals:** `tests/test_backend.py` (pytest), `tests/mcp_gauntlet.py` (L0–L6 black-box gauntlet including exhaustive guardrail sweeps, 12-way race test, 40-user concurrency, fuzzing, and injection leak checks), and `evals/run.py` (40 dataset intents + 30 adversarial/Hinglish intents).
 
 ## Live Deployment
-- Web App: `https://YOUR-VERCEL-APP.vercel.app` *(update after deploying)*
-- API / MCP Endpoint: `https://YOUR-BACKEND-HOST/mcp` *(update after deploying)*
+- **Web App (Vercel):** https://twiggy-genie-six-olive.vercel.app
+- **Backend API (Railway + Managed Postgres):** https://twiggy-genie-api-production-041891cf.up.railway.app
+- **Health check:** https://twiggy-genie-api-production-041891cf.up.railway.app/health
+- **Remote MCP Endpoint (Streamable HTTP + Bearer auth):** `https://twiggy-genie-api-production-041891cf.up.railway.app/mcp`
 
 ## Getting a Test Token (`POST /api/eval/token`)
 Automated tests and external MCP clients can mint a fresh isolated user + bearer token:
 
 ```bash
-curl -X POST https://YOUR-BACKEND-HOST/api/eval/token \
+curl -X POST https://twiggy-genie-api-production-041891cf.up.railway.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
 ```
@@ -38,14 +40,14 @@ Response:
 ```bash
 npx @modelcontextprotocol/inspector
 ```
-Choose **Streamable HTTP**, URL `https://YOUR-BACKEND-HOST/mcp`, Header `Authorization: Bearer twg_...`.
+Choose **Streamable HTTP**, URL `https://twiggy-genie-api-production-041891cf.up.railway.app/mcp`, Header `Authorization: Bearer twg_...`.
 
 ### Claude Desktop / Cursor
 ```json
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "https://YOUR-BACKEND-HOST/mcp",
+      "url": "https://twiggy-genie-api-production-041891cf.up.railway.app/mcp",
       "headers": {
         "Authorization": "Bearer twg_YOUR_TOKEN"
       }
