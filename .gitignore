@@ -10,6 +10,7 @@ __pycache__/
 node_modules/
 .next/
 gauntlet_report.json
-evals/results.json
+evals/results*.json
+evals/smoke_results.json
 data/twiggy_genie_v1.zip
 *.log
