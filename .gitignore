@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+node_modules/
+.next/
+gauntlet_report.json
+evals/results.json
+data/twiggy_genie_v1.zip
+*.log
