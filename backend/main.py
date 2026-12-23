@@ -328,9 +328,20 @@ class MCPAuthGateway:
                 await _send_json(send, 401, {"error": "Invalid Bearer token."})
                 return
 
+            async def send_with_cors(message):
+                if message["type"] == "http.response.start":
+                    hdrs = [
+                        (k, v)
+                        for k, v in message.get("headers", [])
+                        if k.lower() != b"access-control-allow-origin"
+                    ]
+                    hdrs.append((b"access-control-allow-origin", b"*"))
+                    message = {**message, "headers": hdrs}
+                await send(message)
+
             ctx_tok = current_user_var.set(user)
             try:
-                await session_manager.handle_request(scope, receive, send)
+                await session_manager.handle_request(scope, receive, send_with_cors)
             finally:
                 current_user_var.reset(ctx_tok)
             return
