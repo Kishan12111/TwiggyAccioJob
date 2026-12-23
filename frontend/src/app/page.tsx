@@ -115,10 +115,24 @@ export default function HomePage() {
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [voiceOut, setVoiceOut] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState("");
   const [copiedMcp, setCopiedMcp] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const recRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
+  const voicePrefixRef = useRef("");
+
+  // Stop speech and recognition on unmount.
+  useEffect(() => {
+    return () => {
+      recRef.current?.abort();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // Restore saved session on load.
   useEffect(() => {
@@ -307,6 +321,8 @@ export default function HomePage() {
   }
 
   function logout() {
+    stopVoiceInput(true);
+    cancelSpeech();
     window.localStorage.removeItem("twiggy_token");
     setToken(null);
     setUser(null);
@@ -314,6 +330,8 @@ export default function HomePage() {
     setOrders([]);
     setActiveOrder(null);
     setMessages([]);
+    setVoiceOut(false);
+    setVoiceNote("");
     setCity("Bengaluru");
     setAddress("Indiranagar, Bengaluru");
     setBudget(500);
@@ -321,10 +339,129 @@ export default function HomePage() {
     setAllergens(["peanut"]);
   }
 
+  function cleanForSpeech(raw: string): string {
+    return raw
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/\b(?:ord|cnf)_[a-f0-9]{8,}\b/gi, "order ID")
+      .replace(/₹\s*(\d+(?:\.\d+)?)/g, "$1 rupees")
+      .replace(/[*_`#⚠️]/g, "")
+      .replace(/[—–]/g, ", ")
+      .replace(/\n+/g, ". ")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
+  function splitSpeechChunks(text: string, maxLen = 180): string[] {
+    const parts = text.split(/(?<=[.!?])\s+/);
+    const chunks: string[] = [];
+    let cur = "";
+    for (const part of parts) {
+      if (!part) continue;
+      if (cur && cur.length + 1 + part.length > maxLen) {
+        chunks.push(cur);
+        cur = part;
+      } else {
+        cur = cur ? `${cur} ${part}` : part;
+      }
+    }
+    if (cur) chunks.push(cur);
+    return chunks.length ? chunks : [text];
+  }
+
+  function cancelSpeech() {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingId(null);
+  }
+
+  function speakText(raw: string, msgId: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setVoiceNote("Text-to-speech is not supported in this browser.");
+      return;
+    }
+    const plain = cleanForSpeech(raw);
+    if (!plain) return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    synth.resume();
+
+    const voices = synth.getVoices();
+    const preferred =
+      voices.find((v) => v.lang.toLowerCase() === "en-in") ||
+      voices.find((v) => v.lang.toLowerCase().startsWith("en-")) ||
+      null;
+
+    const chunks = splitSpeechChunks(plain);
+    setSpeakingId(msgId);
+    setVoiceNote("");
+
+    chunks.forEach((chunk, idx) => {
+      const u = new SpeechSynthesisUtterance(chunk);
+      if (preferred) {
+        u.voice = preferred;
+        u.lang = preferred.lang;
+      } else {
+        u.lang = "en-US";
+      }
+      u.rate = 1.02;
+      if (idx === chunks.length - 1) {
+        u.onend = () => setSpeakingId((cur) => (cur === msgId ? null : cur));
+      }
+      u.onerror = (ev) => {
+        setSpeakingId((cur) => (cur === msgId ? null : cur));
+        if (ev?.error !== "canceled" && ev?.error !== "interrupted") {
+          setVoiceNote("Browser blocked audio playback — click listen on a reply.");
+        }
+      };
+      synth.speak(u);
+    });
+  }
+
+  function toggleVoiceOut() {
+    if (voiceOut) {
+      setVoiceOut(false);
+      cancelSpeech();
+      setVoiceNote("");
+      return;
+    }
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setVoiceNote("Text-to-speech is not supported in this browser.");
+      return;
+    }
+    setVoiceOut(true);
+    const lastBot = [...messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.content.trim().length > 0);
+    // Speak immediately inside the click gesture so browser autoplay permits TTS.
+    if (lastBot) {
+      speakText(lastBot.content, lastBot.id);
+    } else {
+      speakText("Voice replies enabled.", "tts_cue");
+    }
+  }
+
+  function stopVoiceInput(discard = false) {
+    const rec = recRef.current;
+    recRef.current = null;
+    if (rec) {
+      if (discard) rec.abort();
+      else rec.stop();
+    }
+    setListening(false);
+  }
+
   async function sendMessage(textRaw?: string) {
     const text = (textRaw ?? input).trim();
     if (!text || !token || streaming) return;
+    if (listening) stopVoiceInput(true);
     setInput("");
+    setVoiceNote("");
+    // Keep synthesis unlocked during the submit gesture when TTS is active.
+    if (voiceOut && typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+    }
 
     const history = messages
       .filter((m) => !m.id.startsWith("welcome"))
@@ -419,12 +556,8 @@ export default function HomePage() {
           }
         }
       );
-      if (voiceOut && fullReply && "speechSynthesis" in window) {
-        const plain = fullReply.replace(/[*_`#]/g, "");
-        const u = new SpeechSynthesisUtterance(plain);
-        u.lang = "en-IN";
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(u);
+      if (voiceOut && fullReply) {
+        speakText(fullReply, botId);
       }
       refreshSidebar(token);
     } catch (err) {
@@ -445,33 +578,85 @@ export default function HomePage() {
     }
   }
 
-  function startVoiceInput() {
+  function toggleVoiceInput() {
+    if (listening) {
+      stopVoiceInput(false);
+      setVoiceNote("Mic stopped — review your text and press Send.");
+      return;
+    }
     const SR =
       (window as unknown as Record<string, unknown>).SpeechRecognition ||
       (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
     if (!SR) {
-      alert("Voice input requires Chrome or Edge (Web Speech API).");
+      setVoiceNote("Voice input requires Chrome or Edge (Web Speech API).");
       return;
     }
+    cancelSpeech();
+    setVoiceNote("");
+    voicePrefixRef.current = input.trim();
+
     const rec = new (SR as new () => {
       lang: string;
+      continuous: boolean;
       interimResults: boolean;
-      onresult: (e: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void;
+      onresult: (e: {
+        results: ArrayLike<{
+          isFinal: boolean;
+          [j: number]: { transcript: string };
+        }>;
+      }) => void;
       onend: () => void;
-      onerror: () => void;
+      onerror: (e: { error?: string }) => void;
       start: () => void;
+      stop: () => void;
+      abort: () => void;
     })();
     rec.lang = "en-IN";
-    rec.interimResults = false;
+    rec.continuous = true;
+    rec.interimResults = true;
+    recRef.current = rec;
     setListening(true);
+
     rec.onresult = (e) => {
-      const transcript = e.results[0][0].transcript;
-      setInput(transcript);
-      sendMessage(transcript);
+      if (recRef.current !== rec) return;
+      let committed = "";
+      let interim = "";
+      for (let i = 0; i < e.results.length; i++) {
+        const res = e.results[i];
+        const seg = res[0]?.transcript || "";
+        if (res.isFinal) committed += seg;
+        else interim += seg;
+      }
+      const combined = [voicePrefixRef.current, committed.trim(), interim.trim()]
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s{2,}/g, " ");
+      setInput(combined);
     };
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
-    rec.start();
+    rec.onerror = (e) => {
+      if (recRef.current !== rec || e?.error === "aborted") return;
+      if (e?.error === "not-allowed" || e?.error === "service-not-allowed") {
+        setVoiceNote("Microphone permission denied — allow mic access in browser settings.");
+      } else if (e?.error === "no-speech") {
+        setVoiceNote("No speech heard — tap mic and try again.");
+      } else if (e?.error) {
+        setVoiceNote(`Mic error: ${e.error}`);
+      }
+      recRef.current = null;
+      setListening(false);
+    };
+    rec.onend = () => {
+      if (recRef.current !== rec) return;
+      recRef.current = null;
+      setListening(false);
+    };
+    try {
+      rec.start();
+    } catch {
+      recRef.current = null;
+      setListening(false);
+      setVoiceNote("Could not start microphone.");
+    }
   }
 
   async function cancelActiveOrder(orderId: string) {
@@ -867,6 +1052,24 @@ export default function HomePage() {
                         {m.traces.length} tool{m.traces.length > 1 ? "s" : ""}
                       </span>
                     )}
+                    {m.content && (!streaming || m.id !== lastBot?.id) && (
+                      <button
+                        type="button"
+                        className="speak-btn"
+                        onClick={() =>
+                          speakingId === m.id
+                            ? cancelSpeech()
+                            : speakText(m.content, m.id)
+                        }
+                        title={
+                          speakingId === m.id
+                            ? "Stop reading aloud"
+                            : "Read this reply aloud"
+                        }
+                      >
+                        {speakingId === m.id ? "stop" : "listen"}
+                      </button>
+                    )}
                   </div>
                   {m.traces && m.traces.length > 0 && (
                     <div className="trace-strip">
@@ -953,23 +1156,34 @@ export default function HomePage() {
             <button
               type="button"
               className={`mini-toggle ${listening ? "listening" : ""}`}
-              onClick={startVoiceInput}
-              title="Voice input (Web Speech API)"
+              onClick={toggleVoiceInput}
+              title={
+                listening
+                  ? "Stop recording (keeps text so you can edit or send)"
+                  : "Dictate message — click stop or Send when done"
+              }
             >
-              {listening ? "rec" : "mic"}
+              {listening ? "stop" : "mic"}
             </button>
             <button
               type="button"
               className={`mini-toggle ${voiceOut ? "on" : ""}`}
-              onClick={() => setVoiceOut((v) => !v)}
-              title="Read replies aloud"
+              onClick={toggleVoiceOut}
+              title="Text-to-speech: reads Genie's replies aloud"
             >
-              {voiceOut ? "tts on" : "tts"}
+              {speakingId ? "speaking" : voiceOut ? "tts on" : "tts"}
             </button>
             <input
               value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask in English or Hinglish…"
+              onChange={(e) => {
+                if (voiceNote) setVoiceNote("");
+                setInput(e.target.value);
+              }}
+              placeholder={
+                listening
+                  ? "Listening… speak naturally, then click stop or Send"
+                  : "Ask in English or Hinglish…"
+              }
               disabled={streaming}
             />
             <button
@@ -980,6 +1194,15 @@ export default function HomePage() {
               {streaming ? "…" : "Send"}
             </button>
           </form>
+          {(listening || voiceOut || voiceNote) && (
+            <div className="voice-hint">
+              {voiceNote
+                ? voiceNote
+                : listening
+                ? "Listening… keeps transcribing until you click stop or Send."
+                : "TTS on — reads replies aloud automatically (click listen on any reply anytime)."}
+            </div>
+          )}
         </div>
       </section>
 
